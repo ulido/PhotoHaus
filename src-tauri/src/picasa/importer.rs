@@ -617,49 +617,9 @@ where
             }
         }
 
-        // 2. Upsert all albums by picasa_uid
-        let mut album_db_id_by_uid: HashMap<String, i64> = HashMap::new();
+        // 2 & 3. Resolve matched items for each Picasa album FIRST, and only create/update
+        //        albums that actually have >= 1 matched item (prevents db3 / stale .picasa.ini ghost albums).
         for (uid, alb) in &data.albums {
-            let name = if alb.name.trim().is_empty() {
-                format!("Album {}", &uid[..uid.len().min(8)])
-            } else {
-                alb.name.trim().to_string()
-            };
-
-            let existing_id: Option<i64> = tx
-                .query_row(
-                    "SELECT id FROM albums WHERE picasa_uid = ?1",
-                    params![uid],
-                    |r| r.get(0),
-                )
-                .optional()?;
-
-            let album_id = if let Some(id) = existing_id {
-                tx.execute(
-                    "UPDATE albums SET name = ?1, description = CASE WHEN description = '' THEN ?2 ELSE description END,
-                     album_date = COALESCE(album_date, ?3), album_date_display = COALESCE(album_date_display, ?4),
-                     updated_at = ?5 WHERE id = ?6",
-                    params![name, alb.description, alb.album_date, alb.album_date_display, now, id],
-                )?;
-                id
-            } else {
-                tx.execute(
-                    "INSERT INTO albums (name, description, album_date, album_date_display, picasa_uid, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![name, alb.description, alb.album_date, alb.album_date_display, uid, now, now],
-                )?;
-                albums_imported += 1;
-                tx.last_insert_rowid()
-            };
-            album_db_id_by_uid.insert(uid.clone(), album_id);
-        }
-
-        // 3. Populate ordered album_items per album
-        for (uid, alb) in &data.albums {
-            let Some(&album_id) = album_db_id_by_uid.get(uid) else {
-                continue;
-            };
-
             let mut ordered_media_ids: Vec<i64> = Vec::new();
             let mut seen: HashSet<i64> = HashSet::new();
 
@@ -719,18 +679,61 @@ where
                 }
             }
 
-            if !ordered_media_ids.is_empty() {
-                tx.execute("DELETE FROM album_items WHERE album_id = ?1", params![album_id])?;
-                let mut stmt = tx.prepare(
-                    "INSERT INTO album_items (album_id, media_id, position, added_at)
-                     VALUES (?1, ?2, ?3, ?4)",
+            // Skip empty ghost entries from db3 / stale .picasa.ini sections
+            if ordered_media_ids.is_empty() {
+                continue;
+            }
+
+            let name = if alb.name.trim().is_empty() {
+                format!("Album {}", &uid[..uid.len().min(8)])
+            } else {
+                alb.name.trim().to_string()
+            };
+
+            let existing_id: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM albums WHERE picasa_uid = ?1",
+                    params![uid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+
+            let album_id = if let Some(id) = existing_id {
+                tx.execute(
+                    "UPDATE albums SET name = ?1, description = CASE WHEN description = '' THEN ?2 ELSE description END,
+                     album_date = COALESCE(album_date, ?3), album_date_display = COALESCE(album_date_display, ?4),
+                     updated_at = ?5 WHERE id = ?6",
+                    params![name, alb.description, alb.album_date, alb.album_date_display, now, id],
                 )?;
-                for (pos, mid) in ordered_media_ids.iter().enumerate() {
-                    stmt.execute(params![album_id, mid, pos as i64, now])?;
-                    album_links_created += 1;
-                }
+                id
+            } else {
+                tx.execute(
+                    "INSERT INTO albums (name, description, album_date, album_date_display, picasa_uid, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![name, alb.description, alb.album_date, alb.album_date_display, uid, now, now],
+                )?;
+                albums_imported += 1;
+                tx.last_insert_rowid()
+            };
+
+            tx.execute("DELETE FROM album_items WHERE album_id = ?1", params![album_id])?;
+            let mut stmt = tx.prepare(
+                "INSERT INTO album_items (album_id, media_id, position, added_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (pos, mid) in ordered_media_ids.iter().enumerate() {
+                stmt.execute(params![album_id, mid, pos as i64, now])?;
+                album_links_created += 1;
             }
         }
+
+        // Clean up any leftover 0-entry ghost Picasa albums from earlier imports
+        tx.execute(
+            "DELETE FROM albums
+             WHERE picasa_uid IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM album_items ai WHERE ai.album_id = albums.id)",
+            [],
+        )?;
 
         tx.commit()?;
         Ok(())

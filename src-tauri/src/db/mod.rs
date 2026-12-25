@@ -362,6 +362,28 @@ fn run_migrations(conn: &Connection) -> AppResult<()> {
             [],
         )?;
     }
+
+    // One-time cleanup of 0-entry ghost Picasa albums imported from db3 folders/people in <=0.1.1
+    // (strictly preserves user-created PhotoHaus albums where picasa_uid IS NULL).
+    let cleaned_ghosts: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'migration_clean_ghost_picasa_albums_v1'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if cleaned_ghosts.is_none() {
+        conn.execute(
+            "DELETE FROM albums
+             WHERE picasa_uid IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM album_items ai WHERE ai.album_id = albums.id)",
+            [],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('migration_clean_ghost_picasa_albums_v1', '1')",
+            [],
+        )?;
+    }
     Ok(())
 }
 

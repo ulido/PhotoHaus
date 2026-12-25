@@ -161,6 +161,24 @@ fn read_string_col(db3_dir: &Path, filename: &str, warnings: &mut Vec<String>) -
     }
 }
 
+fn read_u32_col(db3_dir: &Path, filename: &str, warnings: &mut Vec<String>) -> Vec<u32> {
+    let path = db3_dir.join(filename);
+    if !path.exists() {
+        return vec![];
+    }
+    match parse_pmp_file(&path) {
+        Ok(PmpColumn::U32s(v)) => v,
+        Ok(_) => {
+            warnings.push(format!("{filename}: Unerwarteter Spaltentyp"));
+            vec![]
+        }
+        Err(e) => {
+            warnings.push(e);
+            vec![]
+        }
+    }
+}
+
 fn read_f64_col(db3_dir: &Path, filename: &str, warnings: &mut Vec<String>) -> Vec<f64> {
     let path = db3_dir.join(filename);
     if !path.exists() {
@@ -187,25 +205,37 @@ pub fn parse_db3_dir(db3_dir: &Path) -> ParsedDb3 {
         return parsed;
     }
 
-    // 1. Albums table: albumdata_uid.pmp, albumdata_name.pmp, albumdata_description.pmp, albumdata_date.pmp, albumdata_token.pmp
+    // 1. Albums table: albumdata_uid.pmp, albumdata_name.pmp, albumdata_description.pmp,
+    //    albumdata_date.pmp, albumdata_token.pmp, albumdata_category.pmp
     let uids = read_string_col(db3_dir, "albumdata_uid.pmp", &mut parsed.warnings);
     let names = read_string_col(db3_dir, "albumdata_name.pmp", &mut parsed.warnings);
     let descs = read_string_col(db3_dir, "albumdata_description.pmp", &mut parsed.warnings);
     let dates = read_f64_col(db3_dir, "albumdata_date.pmp", &mut parsed.warnings);
     let tokens = read_string_col(db3_dir, "albumdata_token.pmp", &mut parsed.warnings);
+    let categories = read_u32_col(db3_dir, "albumdata_category.pmp", &mut parsed.warnings);
 
     for i in 0..uids.len() {
         let uid = uids[i].trim().to_lowercase();
         if uid.is_empty() {
             continue;
         }
-        // Only treat real Picasa albums (token starts with "]album:" or non-empty uid without path separator)
-        let is_album = tokens
-            .get(i)
-            .map(|t| t.starts_with("]album:") || t.is_empty())
-            .unwrap_or(true);
-        if !is_album {
-            continue;
+        // In Picasa 3 db3, albumdata_category.pmp == 0 means User Album
+        // (2 = disk folder, 3 = people/faces, 100 = hidden/system).
+        if let Some(&cat) = categories.get(i) {
+            if cat != 0 {
+                continue;
+            }
+        }
+        // When albumdata_token.pmp is present, real user albums have "]album:<token>".
+        // Disk folders have empty tokens ("") and must NOT be imported as ghost albums.
+        if !tokens.is_empty() {
+            let is_album_token = tokens
+                .get(i)
+                .map(|t| t.starts_with("]album:"))
+                .unwrap_or(false);
+            if !is_album_token {
+                continue;
+            }
         }
         let name = names.get(i).cloned().unwrap_or_default().trim().to_string();
         if name.is_empty() {
@@ -214,17 +244,25 @@ pub fn parse_db3_dir(db3_dir: &Path) -> ParsedDb3 {
         let description = descs.get(i).cloned().unwrap_or_default().trim().to_string();
         let album_date = dates.get(i).copied().and_then(ole_date_to_iso);
 
-        parsed.albums.insert(
-            uid.clone(),
-            PicasaAlbumMeta {
-                uid,
-                name,
-                description,
-                album_date_display: album_date.clone(),
-                album_date,
-                ordered_files: vec![],
-            },
-        );
+        let meta = PicasaAlbumMeta {
+            uid: uid.clone(),
+            name,
+            description,
+            album_date_display: album_date.clone(),
+            album_date,
+            ordered_files: vec![],
+        };
+        parsed.albums.insert(uid.clone(), meta.clone());
+
+        // Also index by stripped token (used inside .picasa.ini `[.album:<token>]` and `albums=<token>`)
+        if let Some(tok_raw) = tokens.get(i).and_then(|t| t.strip_prefix("]album:")) {
+            let tok = tok_raw.trim().to_lowercase();
+            if !tok.is_empty() && tok != uid {
+                let mut tok_meta = meta;
+                tok_meta.uid = tok.clone();
+                parsed.albums.entry(tok).or_insert(tok_meta);
+            }
+        }
     }
 
     // 2. Image captions: imagedata_filename.pmp + imagedata_caption.pmp

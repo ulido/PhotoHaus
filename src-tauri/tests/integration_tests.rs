@@ -213,12 +213,27 @@ fn test_full_import_persistent_reorder_undo_backup_and_readonly_export() {
     )
     .unwrap();
 
-    // Write db3 .pmp caption fallback for IMG_002
+    // Write db3 .pmp caption fallback for IMG_002 + a real user album (cat 0) + a disk folder ghost (cat 2, empty token)
+    let build_u32_pmp = |vals: &[u32]| {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&0x3fcccccd_u32.to_le_bytes());
+        buf.extend_from_slice(&1_u16.to_le_bytes()); // u32 type
+        buf.extend_from_slice(&0_u16.to_le_bytes());
+        buf.extend_from_slice(&0x1332_u32.to_le_bytes());
+        buf.extend_from_slice(&0_u32.to_le_bytes());
+        buf.extend_from_slice(&(vals.len() as u32).to_le_bytes());
+        for v in vals {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        buf
+    };
     std::fs::write(db3_dir.join("imagedata_filename.pmp"), build_pmp_strings(&["IMG_002.jpg"])).unwrap();
     std::fs::write(db3_dir.join("imagedata_caption.pmp"), build_pmp_strings(&["Weinberg im Abendlicht"])).unwrap();
-    std::fs::write(db3_dir.join("albumdata_uid.pmp"), build_pmp_strings(&["albu1"])).unwrap();
-    std::fs::write(db3_dir.join("albumdata_name.pmp"), build_pmp_strings(&["Wachau Ausflug"])).unwrap();
-    std::fs::write(db3_dir.join("albumdata_date.pmp"), build_pmp_f64s(&[44075.0])).unwrap();
+    std::fs::write(db3_dir.join("albumdata_uid.pmp"), build_pmp_strings(&["albu1", "ghost_folder_uid", "ghost_empty_album"])).unwrap();
+    std::fs::write(db3_dir.join("albumdata_name.pmp"), build_pmp_strings(&["Wachau Ausflug", "Urlaub Ordner Ghost", "Stale Empty Album"])).unwrap();
+    std::fs::write(db3_dir.join("albumdata_token.pmp"), build_pmp_strings(&["]album:albu1", "", "]album:ghost_empty_album"])).unwrap();
+    std::fs::write(db3_dir.join("albumdata_category.pmp"), build_u32_pmp(&[0, 2, 0])).unwrap();
+    std::fs::write(db3_dir.join("albumdata_date.pmp"), build_pmp_f64s(&[44075.0, 44075.0, 44075.0])).unwrap();
 
     let db_path = tmp.path().join("local_ssd").join("photohaus.db");
     let db = Database::open(&db_path).unwrap();
