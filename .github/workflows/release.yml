@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-macos-universal:
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
       PHOTOHAUS_UPDATE_PUBKEY: ${{ secrets.PHOTOHAUS_UPDATE_PUBKEY }}
