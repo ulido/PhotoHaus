@@ -71,6 +71,7 @@ export function PicasaImportWizard({
   const handlePreview = async () => {
     setBusy("preview");
     setError(null);
+    setProgress(null);
     try {
       const res = await api.previewPicasa(photoRoots, appdataDir);
       setPreview(res);
@@ -84,6 +85,7 @@ export function PicasaImportWizard({
   const handleImport = async () => {
     setBusy("importing");
     setError(null);
+    setProgress(null);
     try {
       const res = await api.importPicasa(photoRoots, appdataDir);
       setReport(res);
@@ -139,6 +141,20 @@ export function PicasaImportWizard({
               </div>
             ))}
           </div>
+
+          {report.warnings.length > 0 && (
+            <div className="rounded-xl bg-warn px-4 py-3 text-xs text-warn-ink space-y-1">
+              <div className="flex items-center gap-2 font-semibold">
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Hinweise ({report.warnings.length}):</span>
+              </div>
+              <ul className="list-disc pl-5 m-0 space-y-0.5 max-h-28 overflow-y-auto">
+                {report.warnings.slice(0, 10).map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           <div className="flex justify-end pt-2">
             <button
@@ -259,11 +275,23 @@ export function PicasaImportWizard({
             </section>
           )}
 
-          {/* Live Progress */}
-          {busy === "importing" && (
-            <div className="flex items-center gap-3 rounded-xl bg-accent-soft px-4 py-3 text-sm text-accent font-medium">
-              <Loader2 className="w-5 h-5 animate-spin shrink-0" aria-hidden="true" />
-              <span>{progress?.detail || t.picasaImporting}</span>
+          {/* Live Progress (shown during both Preview and Import) */}
+          {busy !== "idle" && (
+            <div className="space-y-2 rounded-xl bg-accent-soft px-4 py-3 text-sm text-accent font-medium">
+              <div className="flex items-center gap-3">
+                <Loader2 className="w-5 h-5 animate-spin shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {progress?.detail ||
+                    (busy === "preview" ? t.picasaChecking : t.picasaImporting)}
+                </span>
+              </div>
+              {progress && progress.total > 0 && (
+                <progress
+                  value={progress.current}
+                  max={progress.total}
+                  className="w-full h-2"
+                />
+              )}
             </div>
           )}
 

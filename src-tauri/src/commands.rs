@@ -11,7 +11,7 @@ use crate::export::{
 use crate::media::scanner::{scan_all_roots, scan_root_into_db, ScanSummary};
 use crate::media::thumbnails::ThumbnailService;
 use crate::picasa::importer::{
-    preview_picasa_import, run_picasa_import, PicasaImportPreview, PicasaImportReport,
+    preview_picasa_import_with_progress, run_picasa_import, PicasaImportPreview, PicasaImportReport,
 };
 use crate::updater::{check_nas_update, install_nas_update, UpdateCheckResult};
 use serde::Serialize;
@@ -119,6 +119,7 @@ pub async fn scan_library(state: State<'_, AppState>) -> AppResult<ScanSummary> 
 
 #[tauri::command]
 pub async fn preview_picasa(
+    app: AppHandle,
     photo_roots: Vec<String>,
     picasa_appdata_dir: Option<String>,
 ) -> AppResult<PicasaImportPreview> {
@@ -126,9 +127,13 @@ pub async fn preview_picasa(
     let appdata = picasa_appdata_dir
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
-    tokio::task::spawn_blocking(move || preview_picasa_import(&roots, appdata.as_deref()))
-        .await
-        .map_err(|e| AppError::InvalidInput(e.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        preview_picasa_import_with_progress(&roots, appdata.as_deref(), |evt| {
+            let _ = app.emit("import-progress", evt);
+        })
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))?
 }
 
 #[tauri::command]

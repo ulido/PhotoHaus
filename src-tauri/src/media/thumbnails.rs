@@ -2,7 +2,7 @@ use crate::db::media::MediaItemDto;
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::media::ffmpeg::{decode_heic_to_jpeg, extract_video_poster, probe_video};
-use crate::media::scanner::is_heic;
+use crate::media::scanner::{is_heic, read_exif_metadata};
 use image::imageops::FilterType;
 use image::DynamicImage;
 use std::collections::VecDeque;
@@ -193,6 +193,20 @@ impl ThumbnailService {
             let _ = std::fs::remove_file(&tmp_jpg);
             loaded
         } else {
+            // Read EXIF lazily on first thumbnail open (avoids 90k SMB file opens during initial scan)
+            let exif_orientation = if item.width.is_none() || item.height.is_none() {
+                let exif_data = read_exif_metadata(src_path);
+                let _ = db.update_media_exif(
+                    item.id,
+                    exif_data.orientation,
+                    exif_data.taken_at.as_deref(),
+                    exif_data.caption.as_deref(),
+                );
+                exif_data.orientation
+            } else {
+                item.exif_orientation
+            };
+
             let loaded = image::open(src_path)
                 .map_err(|e| AppError::Image(format!("Bild öffnen {}: {e}", item.filename)))?;
             if item.width.is_none() || item.height.is_none() {
@@ -204,7 +218,7 @@ impl ThumbnailService {
                 );
             }
             // Apply EXIF orientation for standard photos (sips already applies EXIF for HEIC)
-            apply_exif_orientation(loaded, item.exif_orientation)
+            apply_exif_orientation(loaded, exif_orientation)
         };
 
         // Apply non-destructive Picasa / user rotation

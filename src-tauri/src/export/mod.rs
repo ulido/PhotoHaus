@@ -2,7 +2,7 @@ use crate::db::media::MediaItemDto;
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::media::ffmpeg::decode_heic_to_jpeg;
-use crate::media::scanner::is_heic;
+use crate::media::scanner::{is_heic, read_exif_metadata};
 use crate::media::thumbnails::{apply_exif_orientation, apply_user_rotation};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
@@ -265,9 +265,14 @@ where
                 let _ = std::fs::remove_file(&tmp);
                 loaded
             } else {
+                let orientation = if item.width.is_none() {
+                    read_exif_metadata(&src_path).orientation
+                } else {
+                    item.exif_orientation
+                };
                 let loaded = image::open(&src_path)
                     .map_err(|e| AppError::Image(format!("Bild export {}: {e}", item.filename)))?;
-                apply_exif_orientation(loaded, item.exif_orientation)
+                apply_exif_orientation(loaded, orientation)
             };
 
             img = apply_user_rotation(img, item.user_rotation);

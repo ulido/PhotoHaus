@@ -380,6 +380,26 @@ impl Database {
         })
     }
 
+    pub fn update_media_exif(
+        &self,
+        media_id: i64,
+        orientation: i32,
+        taken_at: Option<&str>,
+        caption: Option<&str>,
+    ) -> AppResult<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE media_items
+                 SET exif_orientation = ?1,
+                     taken_at = COALESCE(?2, taken_at),
+                     caption = CASE WHEN (caption = '' OR caption IS NULL) AND ?3 IS NOT NULL THEN ?3 ELSE caption END
+                 WHERE id = ?4",
+                params![orientation, taken_at, caption, media_id],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn next_pending_thumb_ids(&self, limit: usize) -> AppResult<Vec<i64>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
