@@ -6,8 +6,10 @@ use crate::media::scanner::{is_heic, read_exif_metadata};
 use crate::media::thumbnails::{apply_exif_orientation, apply_user_rotation};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
+use quick_xml::events::Event;
+use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -63,8 +65,192 @@ pub struct ExportReport {
     pub total_bytes_written: u64,
 }
 
-/// Lists mounted removable drives / external volumes on macOS (`/Volumes/*`, excluding boot disk).
-pub fn list_removable_drives() -> Vec<RemovableDrive> {
+#[derive(Debug, Default, Clone)]
+pub struct DiskUtilInfo {
+    pub internal: Option<bool>,
+    pub writable: Option<bool>,
+    pub ejectable: Option<bool>,
+    pub bus_protocol: Option<String>,
+    pub virtual_or_physical: Option<String>,
+    pub volume_name: Option<String>,
+    pub filesystem_type: Option<String>,
+}
+
+/// Parses the flat top-level `<dict>` returned by `diskutil info -plist <volume>`.
+pub fn parse_diskutil_plist(xml: &str) -> DiskUtilInfo {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+
+    let mut pairs: HashMap<String, String> = HashMap::new();
+    let mut depth = 0usize;
+    let mut current_key: Option<String> = None;
+    let mut reading_key = false;
+    let mut reading_str = false;
+    let mut buf = Vec::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => {
+                let tag = String::from_utf8_lossy(e.name().as_ref()).to_lowercase();
+                if tag == "dict" {
+                    depth += 1;
+                } else if depth == 1 {
+                    match tag.as_str() {
+                        "key" => reading_key = true,
+                        "string" | "integer" => reading_str = true,
+                        _ => {}
+                    }
+                }
+            }
+            Ok(Event::Empty(ref e)) => {
+                if depth == 1 {
+                    let tag = String::from_utf8_lossy(e.name().as_ref()).to_lowercase();
+                    if let Some(k) = current_key.take() {
+                        match tag.as_str() {
+                            "true" => {
+                                pairs.insert(k, "true".into());
+                            }
+                            "false" => {
+                                pairs.insert(k, "false".into());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Ok(Event::Text(ref e)) => {
+                if depth == 1 {
+                    let text = e.unescape().map(|c| c.to_string()).unwrap_or_default();
+                    if reading_key {
+                        current_key = Some(text);
+                    } else if reading_str {
+                        if let Some(k) = current_key.take() {
+                            pairs.insert(k, text);
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(ref e)) => {
+                let tag = String::from_utf8_lossy(e.name().as_ref()).to_lowercase();
+                match tag.as_str() {
+                    "dict" => depth = depth.saturating_sub(1),
+                    "key" => reading_key = false,
+                    "string" | "integer" => reading_str = false,
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    DiskUtilInfo {
+        internal: pairs.get("Internal").map(|v| v == "true"),
+        writable: pairs
+            .get("WritableVolume")
+            .or_else(|| pairs.get("Writable"))
+            .map(|v| v == "true"),
+        ejectable: pairs
+            .get("Ejectable")
+            .or_else(|| pairs.get("RemovableMediaOrExternalDevice"))
+            .map(|v| v == "true"),
+        bus_protocol: pairs.get("BusProtocol").cloned(),
+        virtual_or_physical: pairs.get("VirtualOrPhysical").cloned(),
+        volume_name: pairs.get("VolumeName").cloned(),
+        filesystem_type: pairs.get("FilesystemType").cloned(),
+    }
+}
+
+/// Heuristic filtering strictly to external writable USB drives / USB sticks / SD cards:
+/// - Excludes internal disks, SMB/AFP/NFS network shares, mounted .dmg disk images,
+///   read-only volumes, Time Machine / backup volumes, and PhotoHaus's own library/backup paths.
+pub fn is_usb_export_candidate(
+    info: &DiskUtilInfo,
+    mount_path: &Path,
+    excluded_paths: &[PathBuf],
+) -> bool {
+    // 1. Never suggest PhotoHaus's own library roots or backup target
+    for excl in excluded_paths {
+        if mount_path == excl || excl.starts_with(mount_path) || mount_path.starts_with(excl) {
+            return false;
+        }
+    }
+
+    // 2. Must be external (never internal SSD/partitions)
+    if info.internal != Some(false) {
+        return false;
+    }
+
+    // 3. Must be writable (skips read-only DMGs and read-only APFS Time Machine volumes)
+    if info.writable == Some(false) {
+        return false;
+    }
+
+    // 4. Reject virtual disk images (.dmg)
+    if let Some(vp) = &info.virtual_or_physical {
+        if vp.eq_ignore_ascii_case("virtual") {
+            return false;
+        }
+    }
+
+    // 5. Require external USB or SD card bus protocol (excludes Disk Image, SATA, PCI, SMB)
+    let proto = info
+        .bus_protocol
+        .as_deref()
+        .unwrap_or("")
+        .to_lowercase();
+    let is_usb_or_sd = proto.contains("usb")
+        || proto.contains("secure digital")
+        || proto == "sd"
+        || proto.contains("card reader");
+    if !is_usb_or_sd {
+        return false;
+    }
+
+    // 6. Exclude Time Machine / backup drives by marker files or volume name
+    let name_lower = info
+        .volume_name
+        .as_deref()
+        .or_else(|| mount_path.file_name().and_then(|s| s.to_str()))
+        .unwrap_or("")
+        .to_lowercase();
+    if name_lower.contains("time machine")
+        || name_lower.contains("timemachine")
+        || name_lower.contains("backups of")
+        || name_lower.contains("backup")
+        || name_lower.contains("sicherung")
+    {
+        return false;
+    }
+
+    let tm_markers = [
+        "Backups.backupdb",
+        "backup_manifest.plist",
+        ".com.apple.timemachine.donotpresent",
+        "tmbootpicker.efi",
+    ];
+    for marker in tm_markers {
+        if mount_path.join(marker).exists() {
+            return false;
+        }
+    }
+
+    // Check for *.backupbundle at root (macOS Time Machine bundle)
+    if let Ok(rd) = std::fs::read_dir(mount_path) {
+        for entry in rd.flatten().take(40) {
+            let fname = entry.file_name().to_string_lossy().to_lowercase();
+            if fname.ends_with(".backupbundle") {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+/// Lists mounted external writable USB sticks / USB drives / SD cards on macOS (`/Volumes/*`).
+pub fn list_removable_drives(excluded_paths: &[PathBuf]) -> Vec<RemovableDrive> {
     let mut drives = Vec::new();
     #[cfg(target_os = "macos")]
     {
@@ -85,11 +271,30 @@ pub fn list_removable_drives() -> Vec<RemovableDrive> {
                 if name.starts_with('.') {
                     continue;
                 }
+
+                // Query macOS diskutil for physical bus protocol, internal flag, and writability.
+                // SMB/NAS network shares fail diskutil info and are cleanly skipped!
+                let output = std::process::Command::new("/usr/sbin/diskutil")
+                    .args(["info", "-plist"])
+                    .arg(&path)
+                    .output();
+                let Ok(out) = output else {
+                    continue;
+                };
+                if !out.status.success() {
+                    continue;
+                }
+                let plist_xml = String::from_utf8_lossy(&out.stdout);
+                let info = parse_diskutil_plist(&plist_xml);
+                if !is_usb_export_candidate(&info, &path, excluded_paths) {
+                    continue;
+                }
+
                 let available_bytes = fs2::available_space(&path).unwrap_or(0);
                 let total_bytes = fs2::total_space(&path).unwrap_or(0);
                 if total_bytes > 0 {
                     drives.push(RemovableDrive {
-                        name,
+                        name: info.volume_name.unwrap_or(name),
                         path: path.to_string_lossy().to_string(),
                         available_bytes,
                         total_bytes,
@@ -97,6 +302,10 @@ pub fn list_removable_drives() -> Vec<RemovableDrive> {
                 }
             }
         }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = excluded_paths;
     }
     drives.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     drives

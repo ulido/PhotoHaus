@@ -2,6 +2,7 @@ import {
   Film,
   Layers,
   LayoutGrid,
+  Loader2,
   RefreshCw,
   Search,
   Settings,
@@ -15,7 +16,9 @@ import type { MediaFilter, UndoState } from "../../types";
 
 interface TopBarProps {
   searchQuery: string;
+  searching?: boolean;
   onSearchChange: (q: string) => void;
+  onSearchSubmit?: () => void;
   mediaFilter: MediaFilter;
   onMediaFilterChange: (f: MediaFilter) => void;
   undoState: UndoState;
@@ -27,7 +30,9 @@ interface TopBarProps {
 
 export function TopBar({
   searchQuery,
+  searching = false,
   onSearchChange,
+  onSearchSubmit,
   mediaFilter,
   onMediaFilterChange,
   undoState,
@@ -62,15 +67,25 @@ export function TopBar({
         <label htmlFor="global-search" className="visually-hidden">
           {t.searchLabel}
         </label>
-        <Search
-          className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-muted"
-          aria-hidden="true"
-        />
+        {searching ? (
+          <Loader2
+            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-accent animate-spin"
+            aria-hidden="true"
+          />
+        ) : (
+          <Search
+            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-muted"
+            aria-hidden="true"
+          />
+        )}
         <input
           id="global-search"
           type="search"
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") onSearchSubmit?.();
+          }}
           placeholder={t.searchPlaceholder}
           className="w-full min-h-[42px] rounded-xl border border-line bg-canvas pl-11 pr-10 py-2 text-base text-ink placeholder:text-muted"
         />

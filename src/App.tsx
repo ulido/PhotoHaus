@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownUp,
@@ -66,8 +66,11 @@ function PhotoHausWorkspace({
   const [folders, setFolders] = useState<FolderNode[]>([]);
   const [activeView, setActiveView] = useState<ActiveView>({ kind: "all" });
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [searching, setSearching] = useState(false);
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
   const [items, setItems] = useState<MediaItem[]>([]);
+  const loadSeqRef = useRef(0);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [lastSelectedId, setLastSelectedId] = useState<number | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -118,40 +121,69 @@ function PhotoHausWorkspace({
     setUndoState(undo);
   }, [settings.albumSort]);
 
+  // Debounce search input (300ms) and require >= 2 characters so typing a single letter never triggers a 90k scan
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length === 0) {
+      setDebouncedSearch("");
+      return;
+    }
+    if (trimmed.length < 2) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(trimmed);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
   const loadCurrentItems = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     const filterParam = mediaFilter === "all" ? null : mediaFilter;
-    let loaded: MediaItem[] = [];
-    if (searchQuery.trim().length > 0) {
-      loaded = await api.searchMedia(searchQuery, filterParam);
-    } else {
-      switch (activeView.kind) {
-        case "all":
-          loaded = await api.listMediaByType(filterParam);
-          break;
-        case "collages":
-          loaded = await api.listMediaByType("collage");
-          break;
-        case "album": {
-          const allAlbumItems = await api.getAlbumItems(activeView.albumId);
-          loaded = filterParam
-            ? allAlbumItems.filter((i) => i.mediaType === filterParam)
-            : allAlbumItems;
-          break;
+    const isSearching = debouncedSearch.length >= 2;
+    if (isSearching) setSearching(true);
+
+    try {
+      let loaded: MediaItem[] = [];
+      if (isSearching) {
+        loaded = await api.searchMedia(debouncedSearch, filterParam);
+      } else {
+        switch (activeView.kind) {
+          case "all":
+            loaded = await api.listMediaByType(filterParam);
+            break;
+          case "collages":
+            loaded = await api.listMediaByType("collage");
+            break;
+          case "album": {
+            const allAlbumItems = await api.getAlbumItems(activeView.albumId);
+            loaded = filterParam
+              ? allAlbumItems.filter((i) => i.mediaType === filterParam)
+              : allAlbumItems;
+            break;
+          }
+          case "folder":
+            loaded = await api.getFolderItems(
+              activeView.folderId,
+              filterParam,
+              settings.folderPhotoSort
+            );
+            break;
+          case "search":
+            loaded = await api.searchMedia(activeView.query, filterParam);
+            break;
         }
-        case "folder":
-          loaded = await api.getFolderItems(
-            activeView.folderId,
-            filterParam,
-            settings.folderPhotoSort
-          );
-          break;
-        case "search":
-          loaded = await api.searchMedia(activeView.query, filterParam);
-          break;
+      }
+      // Discard stale responses if the user navigated or kept typing
+      if (seq === loadSeqRef.current) {
+        setItems(loaded);
+      }
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setSearching(false);
       }
     }
-    setItems(loaded);
-  }, [activeView, mediaFilter, searchQuery, settings.folderPhotoSort]);
+  }, [activeView, mediaFilter, debouncedSearch, settings.folderPhotoSort]);
 
   // Initial load + non-blocking NAS update check
   useEffect(() => {
@@ -182,7 +214,7 @@ function PhotoHausWorkspace({
   const canReorderHere =
     activeView.kind === "album" &&
     mediaFilter === "all" &&
-    searchQuery.trim().length === 0;
+    debouncedSearch.length === 0;
 
   const handleReorder = async (orderedIds: number[]) => {
     if (activeView.kind !== "album") return;
@@ -301,7 +333,7 @@ function PhotoHausWorkspace({
     status != null && status.roots.length === 0 && albums.length === 0;
 
   const viewTitle = (() => {
-    if (searchQuery.trim()) return `„${searchQuery.trim()}“`;
+    if (debouncedSearch.length >= 2) return `„${debouncedSearch}“`;
     if (currentAlbum) return currentAlbum.name;
     if (currentFolder) return currentFolder.name;
     if (activeView.kind === "collages") return t.collagesView;
@@ -312,7 +344,12 @@ function PhotoHausWorkspace({
     <div className="h-full flex flex-col bg-canvas text-ink">
       <TopBar
         searchQuery={searchQuery}
+        searching={searching}
         onSearchChange={setSearchQuery}
+        onSearchSubmit={() => {
+          const trimmed = searchQuery.trim();
+          if (trimmed.length > 0) setDebouncedSearch(trimmed);
+        }}
         mediaFilter={mediaFilter}
         onMediaFilterChange={setMediaFilter}
         undoState={undoState}

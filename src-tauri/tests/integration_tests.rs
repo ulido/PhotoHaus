@@ -532,3 +532,100 @@ fn test_folder_pinning_newest_date_and_sort_order() {
     assert_eq!(oldest_first[0].filename, "B_first.jpg");
     assert_eq!(oldest_first[1].filename, "C_second.jpg");
 }
+
+#[test]
+fn test_usb_drive_heuristic_and_fast_90k_search() {
+    use photohaus_lib::export::{is_usb_export_candidate, parse_diskutil_plist};
+    use std::time::Instant;
+
+    let tmp = TempDir::new().unwrap();
+    let usb_mount = tmp.path().join("SANDISK_USB");
+    let tm_mount = tmp.path().join("MyExternalDisk");
+    let nas_root = tmp.path().join("Photos");
+    std::fs::create_dir_all(&usb_mount).unwrap();
+    std::fs::create_dir_all(tm_mount.join("Backups.backupdb")).unwrap();
+    std::fs::create_dir_all(&nas_root).unwrap();
+
+    let excluded = vec![nas_root.clone()];
+
+    // 1. Genuine external writable USB stick -> ACCEPTED
+    let usb_plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Internal</key><false/>
+  <key>WritableVolume</key><true/>
+  <key>BusProtocol</key><string>USB</string>
+  <key>VirtualOrPhysical</key><string>Physical</string>
+  <key>VolumeName</key><string>SANDISK_USB</string>
+</dict></plist>"#;
+    let usb_info = parse_diskutil_plist(usb_plist);
+    assert!(is_usb_export_candidate(&usb_info, &usb_mount, &excluded));
+
+    // 2. External USB drive containing Backups.backupdb (Time Machine) -> REJECTED
+    assert!(!is_usb_export_candidate(&usb_info, &tm_mount, &excluded));
+
+    // 3. External USB drive named "Time Machine Backup" -> REJECTED
+    let tm_name_plist = usb_plist.replace("SANDISK_USB", "Time Machine Backup");
+    assert!(!is_usb_export_candidate(
+        &parse_diskutil_plist(&tm_name_plist),
+        &usb_mount,
+        &excluded
+    ));
+
+    // 4. Internal SSD -> REJECTED
+    let internal_plist = usb_plist.replace("<key>Internal</key><false/>", "<key>Internal</key><true/>");
+    assert!(!is_usb_export_candidate(
+        &parse_diskutil_plist(&internal_plist),
+        &usb_mount,
+        &excluded
+    ));
+
+    // 5. Mounted .dmg Disk Image -> REJECTED
+    let dmg_plist = usb_plist
+        .replace("<string>USB</string>", "<string>Disk Image</string>")
+        .replace("<string>Physical</string>", "<string>Virtual</string>");
+    assert!(!is_usb_export_candidate(
+        &parse_diskutil_plist(&dmg_plist),
+        &usb_mount,
+        &excluded
+    ));
+
+    // 6. Search performance test on 90,000 rows: must finish fast (<1s even in debug build)
+    let db = Database::open(tmp.path().join("perf90k.db")).unwrap();
+    let root = db.add_or_get_root(&nas_root, None).unwrap();
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO folders (root_id, rel_path, parent_id, name, dir_mtime) VALUES (?1, '2026', NULL, '2026', 0)",
+            rusqlite::params![root.id],
+        )?;
+        let fid = tx.last_insert_rowid();
+        let mut stmt = tx.prepare(
+            "INSERT INTO media_items (root_id, folder_id, rel_path, filename, media_type, file_size, file_mtime, taken_at, exif_orientation, caption, thumb_status, missing_on_disk)
+             VALUES (?1, ?2, ?3, ?4, 'photo', 1000, 1700000000, '2024-06-01T12:00:00', 1, ?5, 'ready', 0)",
+        )?;
+        for i in 0..90_000 {
+            let cap = if i == 42_000 { "Omas Geburtstag in Wachau" } else { "" };
+            stmt.execute(rusqlite::params![
+                root.id,
+                fid,
+                format!("2026/IMG_{i:06}.jpg"),
+                format!("IMG_{i:06}.jpg"),
+                cap
+            ])?;
+        }
+        drop(stmt);
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
+
+    let t0 = Instant::now();
+    let hits = db.search_media("Wachau", None).unwrap();
+    let elapsed = t0.elapsed();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].filename, "IMG_042000.jpg");
+    assert!(
+        elapsed.as_millis() < 1500,
+        "90k search took too long: {elapsed:?}"
+    );
+}

@@ -219,11 +219,17 @@ pub fn delete_album(state: State<'_, AppState>, album_id: i64) -> AppResult<()> 
 }
 
 #[tauri::command]
-pub fn get_album_items(state: State<'_, AppState>, album_id: i64) -> AppResult<Vec<MediaItemDto>> {
-    let items = state.db.get_album_items(album_id)?;
-    let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
-    state.thumbs.prioritize(&ids);
-    Ok(items)
+pub async fn get_album_items(state: State<'_, AppState>, album_id: i64) -> AppResult<Vec<MediaItemDto>> {
+    let db = Arc::clone(&state.db);
+    let thumbs = Arc::clone(&state.thumbs);
+    tokio::task::spawn_blocking(move || {
+        let items = db.get_album_items(album_id)?;
+        let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
+        thumbs.prioritize(&ids);
+        Ok(items)
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))?
 }
 
 #[tauri::command]
@@ -264,8 +270,11 @@ pub fn remove_items_from_album(
 }
 
 #[tauri::command]
-pub fn get_folder_tree(state: State<'_, AppState>) -> AppResult<Vec<FolderNode>> {
-    state.db.get_folder_tree()
+pub async fn get_folder_tree(state: State<'_, AppState>) -> AppResult<Vec<FolderNode>> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || db.get_folder_tree())
+        .await
+        .map_err(|e| AppError::InvalidInput(e.to_string()))?
 }
 
 #[tauri::command]
@@ -276,41 +285,57 @@ pub fn toggle_folder_pin(state: State<'_, AppState>, folder_id: i64) -> AppResul
 }
 
 #[tauri::command]
-pub fn get_folder_items(
+pub async fn get_folder_items(
     state: State<'_, AppState>,
     folder_id: i64,
     media_filter: Option<String>,
     sort: Option<String>,
 ) -> AppResult<Vec<MediaItemDto>> {
-    let items = state
-        .db
-        .get_folder_items(folder_id, media_filter.as_deref(), sort.as_deref())?;
-    let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
-    state.thumbs.prioritize(&ids);
-    Ok(items)
+    let db = Arc::clone(&state.db);
+    let thumbs = Arc::clone(&state.thumbs);
+    tokio::task::spawn_blocking(move || {
+        let items = db.get_folder_items(folder_id, media_filter.as_deref(), sort.as_deref())?;
+        let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
+        thumbs.prioritize(&ids);
+        Ok(items)
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn list_media_by_type(
+pub async fn list_media_by_type(
     state: State<'_, AppState>,
     media_type: Option<String>,
 ) -> AppResult<Vec<MediaItemDto>> {
-    let items = state.db.list_media_by_type(media_type.as_deref())?;
-    let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
-    state.thumbs.prioritize(&ids);
-    Ok(items)
+    let db = Arc::clone(&state.db);
+    let thumbs = Arc::clone(&state.thumbs);
+    tokio::task::spawn_blocking(move || {
+        let items = db.list_media_by_type(media_type.as_deref())?;
+        let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
+        thumbs.prioritize(&ids);
+        Ok(items)
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn search_media(
+pub async fn search_media(
     state: State<'_, AppState>,
     query: String,
     media_filter: Option<String>,
 ) -> AppResult<Vec<MediaItemDto>> {
-    let items = state.db.search_media(&query, media_filter.as_deref())?;
-    let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
-    state.thumbs.prioritize(&ids);
-    Ok(items)
+    let db = Arc::clone(&state.db);
+    let thumbs = Arc::clone(&state.thumbs);
+    tokio::task::spawn_blocking(move || {
+        let items = db.search_media(&query, media_filter.as_deref())?;
+        let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
+        thumbs.prioritize(&ids);
+        Ok(items)
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))?
 }
 
 #[tauri::command]
@@ -364,8 +389,23 @@ pub fn undo_last_action(state: State<'_, AppState>) -> AppResult<UndoResult> {
 }
 
 #[tauri::command]
-pub fn get_removable_drives() -> Vec<RemovableDrive> {
-    list_removable_drives()
+pub async fn get_removable_drives(state: State<'_, AppState>) -> AppResult<Vec<RemovableDrive>> {
+    let mut excluded: Vec<PathBuf> = state
+        .db
+        .list_roots()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| PathBuf::from(r.path))
+        .collect();
+    if let Some(bdir) = state.effective_backup_dir() {
+        excluded.push(bdir);
+    }
+    if let Some(udir) = state.effective_update_dir() {
+        excluded.push(udir);
+    }
+    tokio::task::spawn_blocking(move || list_removable_drives(&excluded))
+        .await
+        .map_err(|e| AppError::InvalidInput(e.to_string()))
 }
 
 #[tauri::command]

@@ -253,10 +253,10 @@ impl Database {
         self.with_conn(|conn| {
             let sql = match media_type {
                 Some(_) => format!(
-                    "{BASE_MEDIA_SELECT} WHERE m.media_type = ?1 ORDER BY COALESCE(m.taken_at, '') DESC, LOWER(m.filename) ASC"
+                    "{BASE_MEDIA_SELECT} WHERE m.media_type = ?1 ORDER BY COALESCE(m.taken_at, '') DESC, LOWER(m.filename) ASC LIMIT 5000"
                 ),
                 None => format!(
-                    "{BASE_MEDIA_SELECT} ORDER BY COALESCE(m.taken_at, '') DESC, LOWER(m.filename) ASC"
+                    "{BASE_MEDIA_SELECT} ORDER BY COALESCE(m.taken_at, '') DESC, LOWER(m.filename) ASC LIMIT 5000"
                 ),
             };
             let mut stmt = conn.prepare(&sql)?;
@@ -271,6 +271,10 @@ impl Database {
         })
     }
 
+    /// Fast, non-correlated search designed for 90,000+ item libraries:
+    /// 1. Pre-matches small `albums` and `folders` tables first (<1ms).
+    /// 2. Avoids per-row correlated EXISTS subqueries across 90,000 media rows.
+    /// 3. Caps results at 500 newest matches to keep UI/IPC instantaneous.
     pub fn search_media(
         &self,
         query: &str,
@@ -282,32 +286,77 @@ impl Database {
         }
         let like = format!("%{}%", q.to_lowercase());
         self.with_conn(|conn| {
+            // 1. Pre-match albums (typically hundreds of rows -> sub-millisecond)
+            let matched_album_ids: Vec<i64> = {
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM albums
+                     WHERE LOWER(name) LIKE ?1
+                        OR LOWER(description) LIKE ?1
+                        OR LOWER(COALESCE(album_date_display, '')) LIKE ?1",
+                )?;
+                let ids = stmt
+                    .query_map(params![like], |r| r.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()?;
+                ids
+            };
+
+            // 2. Pre-match folders (typically hundreds of rows -> sub-millisecond)
+            let matched_folder_ids: Vec<i64> = {
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM folders
+                     WHERE LOWER(name) LIKE ?1 OR LOWER(rel_path) LIKE ?1",
+                )?;
+                let ids = stmt
+                    .query_map(params![like], |r| r.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()?;
+                ids
+            };
+
             let filter_sql = match media_filter {
                 Some("video") => " AND m.media_type = 'video'",
                 Some("collage") => " AND m.media_type = 'collage'",
                 _ => "",
             };
+
+            // Build fast IN-clauses for pre-matched folders & albums (no per-row correlated subquery!)
+            let mut or_clauses = vec![
+                "LOWER(m.filename) LIKE ?1".to_string(),
+                "LOWER(m.caption) LIKE ?1".to_string(),
+                "LOWER(COALESCE(m.taken_at, '')) LIKE ?1".to_string(),
+            ];
+
+            if !matched_folder_ids.is_empty() {
+                let folder_csv = matched_folder_ids
+                    .iter()
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                or_clauses.push(format!("m.folder_id IN ({folder_csv})"));
+            }
+
+            if !matched_album_ids.is_empty() {
+                let album_csv = matched_album_ids
+                    .iter()
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                // Indexed lookup on idx_album_items_order(album_id, position)
+                or_clauses.push(format!(
+                    "m.id IN (SELECT media_id FROM album_items WHERE album_id IN ({album_csv}))"
+                ));
+            }
+
+            let where_or = or_clauses.join(" OR ");
             let sql = format!(
                 r#"
                 {BASE_MEDIA_SELECT}
-                WHERE (
-                    LOWER(m.filename) LIKE ?1
-                    OR LOWER(m.caption) LIKE ?1
-                    OR LOWER(f.name) LIKE ?1
-                    OR LOWER(m.rel_path) LIKE ?1
-                    OR LOWER(COALESCE(m.taken_at, '')) LIKE ?1
-                    OR EXISTS (
-                        SELECT 1 FROM album_items ai
-                        JOIN albums a ON a.id = ai.album_id
-                        WHERE ai.media_id = m.id
-                          AND (LOWER(a.name) LIKE ?1 OR LOWER(a.description) LIKE ?1 OR LOWER(COALESCE(a.album_date_display, '')) LIKE ?1)
-                    )
-                )
+                WHERE ({where_or})
                 {filter_sql}
                 ORDER BY COALESCE(m.taken_at, '') DESC, LOWER(m.filename) ASC
-                LIMIT 5000
+                LIMIT 500
                 "#
             );
+
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt
                 .query_map(params![like], MediaItemDto::from_row)?
