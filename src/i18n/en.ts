@@ -144,4 +144,13 @@ export const en: Translations = {
     n > 0 ? `Found ${n} new file(s).` : "Everything is up to date.",
   collageBadge: "Collage",
   readonlyBadge: "Originals Protected",
+  pinnedFolders: "Pinned Folders",
+  pinFolder: "Pin to Top",
+  unpinFolder: "Pinned",
+  folderFlatDate: "Newest ↓",
+  folderTreeAlpha: "Folder Tree",
+  sortNewestPhotos: "Newest first ↓",
+  sortOldestPhotos: "Oldest first ↑",
+  statusFolderPinned: (name: string) => `Pinned folder "${name}" to top.`,
+  statusFolderUnpinned: (name: string) => `Unpinned folder "${name}".`,
 };

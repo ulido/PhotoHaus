@@ -99,10 +99,17 @@ export const api = {
     invoke<number>("remove_items_from_album", { albumId, mediaIds }),
 
   getFolderTree: () => invoke<FolderNode[]>("get_folder_tree"),
-  getFolderItems: (folderId: number, mediaFilter?: string | null) =>
+  toggleFolderPin: (folderId: number) =>
+    invoke<boolean>("toggle_folder_pin", { folderId }),
+  getFolderItems: (
+    folderId: number,
+    mediaFilter?: string | null,
+    sort?: "newest" | "oldest" | null
+  ) =>
     invoke<MediaItem[]>("get_folder_items", {
       folderId,
       mediaFilter: mediaFilter ?? null,
+      sort: sort ?? null,
     }),
   listMediaByType: (mediaType?: string | null) =>
     invoke<MediaItem[]>("list_media_by_type", { mediaType: mediaType ?? null }),

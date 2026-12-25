@@ -27,6 +27,9 @@ export interface AppSettings {
   theme: "light" | "dark";
   thumbSize: number;
   albumSort: "date_desc" | "name_asc";
+  sidebarTab: "albums" | "folders";
+  folderViewMode: "flat_date" | "tree_alpha";
+  folderPhotoSort: "newest" | "oldest";
   backupEnabled: boolean;
   backupDir: string | null;
   updateDir: string | null;
@@ -55,6 +58,10 @@ export interface FolderNode {
   relPath: string;
   name: string;
   directCount: number;
+  pinned: boolean;
+  newestTakenAt: string | null;
+  coverMediaId: number | null;
+  coverRotation: number;
 }
 
 export interface MediaItem {

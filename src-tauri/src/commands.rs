@@ -269,14 +269,22 @@ pub fn get_folder_tree(state: State<'_, AppState>) -> AppResult<Vec<FolderNode>>
 }
 
 #[tauri::command]
+pub fn toggle_folder_pin(state: State<'_, AppState>, folder_id: i64) -> AppResult<bool> {
+    let pinned = state.db.toggle_folder_pin(folder_id)?;
+    state.mark_backup_dirty();
+    Ok(pinned)
+}
+
+#[tauri::command]
 pub fn get_folder_items(
     state: State<'_, AppState>,
     folder_id: i64,
     media_filter: Option<String>,
+    sort: Option<String>,
 ) -> AppResult<Vec<MediaItemDto>> {
     let items = state
         .db
-        .get_folder_items(folder_id, media_filter.as_deref())?;
+        .get_folder_items(folder_id, media_filter.as_deref(), sort.as_deref())?;
     let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
     state.thumbs.prioritize(&ids);
     Ok(items)

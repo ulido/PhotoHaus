@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDownUp,
   Download,
   Edit3,
   FolderOpen,
   HardDriveUpload,
   Import,
+  Pin,
   RefreshCw,
   Trash2,
 } from "lucide-react";
@@ -40,6 +42,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "light",
   thumbSize: 200,
   albumSort: "date_desc",
+  sidebarTab: "albums",
+  folderViewMode: "flat_date",
+  folderPhotoSort: "newest",
   backupEnabled: true,
   backupDir: null,
   updateDir: null,
@@ -134,7 +139,11 @@ function PhotoHausWorkspace({
           break;
         }
         case "folder":
-          loaded = await api.getFolderItems(activeView.folderId, filterParam);
+          loaded = await api.getFolderItems(
+            activeView.folderId,
+            filterParam,
+            settings.folderPhotoSort
+          );
           break;
         case "search":
           loaded = await api.searchMedia(activeView.query, filterParam);
@@ -142,7 +151,7 @@ function PhotoHausWorkspace({
       }
     }
     setItems(loaded);
-  }, [activeView, mediaFilter, searchQuery]);
+  }, [activeView, mediaFilter, searchQuery, settings.folderPhotoSort]);
 
   // Initial load + non-blocking NAS update check
   useEffect(() => {
@@ -266,6 +275,16 @@ function PhotoHausWorkspace({
     notify(t.statusRemovedFromAlbum(removed));
   };
 
+  const handleToggleFolderPin = async (folder: FolderNode) => {
+    const pinned = await api.toggleFolderPin(folder.id);
+    await refreshSidebarAndStatus();
+    notify(
+      pinned
+        ? t.statusFolderPinned(folder.name)
+        : t.statusFolderUnpinned(folder.name)
+    );
+  };
+
   const handleQuickAddDirectFolder = async () => {
     const dir = await pickDirectory(t.welcomeAddFolder);
     if (!dir) return;
@@ -363,12 +382,25 @@ function PhotoHausWorkspace({
             folders={folders}
             stats={status?.stats ?? null}
             activeView={activeView}
+            sidebarTab={settings.sidebarTab}
+            onChangeSidebarTab={(tab) => {
+              void onSettingsChanged({ ...settings, sidebarTab: tab });
+            }}
             albumSort={settings.albumSort}
             onToggleAlbumSort={() => {
               const nextSort =
                 settings.albumSort === "date_desc" ? "name_asc" : "date_desc";
               void onSettingsChanged({ ...settings, albumSort: nextSort });
             }}
+            folderViewMode={settings.folderViewMode}
+            onToggleFolderViewMode={() => {
+              const nextMode =
+                settings.folderViewMode === "flat_date"
+                  ? "tree_alpha"
+                  : "flat_date";
+              void onSettingsChanged({ ...settings, folderViewMode: nextMode });
+            }}
+            onToggleFolderPin={(folder) => void handleToggleFolderPin(folder)}
             onSelectView={(v) => {
               setSearchQuery("");
               setActiveView(v);
@@ -445,6 +477,51 @@ function PhotoHausWorkspace({
                     </p>
                   )}
                 </div>
+
+                {currentFolder && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleFolderPin(currentFolder)}
+                      aria-pressed={currentFolder.pinned}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-sm font-semibold min-h-[42px] transition-colors ${
+                        currentFolder.pinned
+                          ? "border-amber-400 bg-warn text-warn-ink"
+                          : "border-line bg-surface hover:bg-subtle text-ink"
+                      }`}
+                    >
+                      <Pin
+                        className={`w-4 h-4 ${currentFolder.pinned ? "fill-amber-500" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {currentFolder.pinned ? t.unpinFolder : t.pinFolder}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextSort =
+                          settings.folderPhotoSort === "newest"
+                            ? "oldest"
+                            : "newest";
+                        void onSettingsChanged({
+                          ...settings,
+                          folderPhotoSort: nextSort,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface hover:bg-subtle px-3.5 py-2.5 text-sm font-medium text-ink min-h-[42px]"
+                    >
+                      <ArrowDownUp className="w-4 h-4" aria-hidden="true" />
+                      <span>
+                        {settings.folderPhotoSort === "newest"
+                          ? t.sortNewestPhotos
+                          : t.sortOldestPhotos}
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 {currentAlbum && (
                   <div className="flex flex-wrap items-center gap-2">

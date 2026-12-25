@@ -142,6 +142,15 @@ export const de = {
     n > 0 ? `${n} neue Datei(en) gefunden.` : "Alles aktuell — keine neuen Dateien gefunden.",
   collageBadge: "Collage",
   readonlyBadge: "Originale geschützt",
+  pinnedFolders: "Angeheftete Ordner",
+  pinFolder: "Anheften",
+  unpinFolder: "Angeheftet",
+  folderFlatDate: "Neueste ↓",
+  folderTreeAlpha: "Ordnerbaum",
+  sortNewestPhotos: "Neueste zuerst ↓",
+  sortOldestPhotos: "Älteste zuerst ↑",
+  statusFolderPinned: (name: string) => `Ordner „${name}“ oben angeheftet.`,
+  statusFolderUnpinned: (name: string) => `Ordner „${name}“ gelöst.`,
 };
 
 export type Translations = typeof de;

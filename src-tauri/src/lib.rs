@@ -98,6 +98,7 @@ pub fn run() {
             commands::add_items_to_album,
             commands::remove_items_from_album,
             commands::get_folder_tree,
+            commands::toggle_folder_pin,
             commands::get_folder_items,
             commands::list_media_by_type,
             commands::search_media,

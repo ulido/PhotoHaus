@@ -460,3 +460,60 @@ fn test_minisign2_slh_dsa_signature_verification() {
         "Tampered archive must fail signature verification"
     );
 }
+
+#[test]
+fn test_folder_pinning_newest_date_and_sort_order() {
+    let tmp = TempDir::new().unwrap();
+    let root_dir = tmp.path().join("Photos");
+    let old_folder = root_dir.join("2020_Alt");
+    let new_folder = root_dir.join("2026_iPhone");
+    make_test_jpeg(&old_folder.join("A_old.jpg"), 100, 100, 100, 100, 100);
+    make_test_jpeg(&new_folder.join("B_first.jpg"), 100, 100, 120, 120, 120);
+    make_test_jpeg(&new_folder.join("C_second.jpg"), 100, 100, 140, 140, 140);
+
+    let db = Database::open(tmp.path().join("folders.db")).unwrap();
+    let root = db.add_or_get_root(&root_dir, None).unwrap();
+    scan_root_into_db(&db, root.id, &root_dir).unwrap();
+
+    // Give explicit distinct taken_at timestamps so newest-date sorting is deterministic
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE media_items SET taken_at = '2020-05-01T10:00:00' WHERE filename = 'A_old.jpg'",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE media_items SET taken_at = '2026-01-10T10:00:00' WHERE filename = 'B_first.jpg'",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE media_items SET taken_at = '2026-12-20T15:30:00' WHERE filename = 'C_second.jpg'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let folders = db.get_folder_tree().unwrap();
+    let iphone = folders.iter().find(|f| f.name == "2026_iPhone").unwrap();
+    let old = folders.iter().find(|f| f.name == "2020_Alt").unwrap();
+
+    assert_eq!(iphone.newest_taken_at.as_deref(), Some("2026-12-20T15:30:00"));
+    assert_eq!(old.newest_taken_at.as_deref(), Some("2020-05-01T10:00:00"));
+    assert!(iphone.cover_media_id.is_some());
+    assert!(!iphone.pinned);
+
+    // Pin the iPhone folder and confirm persistence
+    let now_pinned = db.toggle_folder_pin(iphone.id).unwrap();
+    assert!(now_pinned);
+    let folders_after = db.get_folder_tree().unwrap();
+    assert!(folders_after.iter().find(|f| f.id == iphone.id).unwrap().pinned);
+
+    // Verify newest vs oldest photo ordering inside folder
+    let newest_first = db.get_folder_items(iphone.id, None, Some("newest")).unwrap();
+    assert_eq!(newest_first[0].filename, "C_second.jpg");
+    assert_eq!(newest_first[1].filename, "B_first.jpg");
+
+    let oldest_first = db.get_folder_items(iphone.id, None, Some("oldest")).unwrap();
+    assert_eq!(oldest_first[0].filename, "B_first.jpg");
+    assert_eq!(oldest_first[1].filename, "C_second.jpg");
+}

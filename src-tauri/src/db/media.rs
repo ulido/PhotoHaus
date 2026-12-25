@@ -74,6 +74,10 @@ pub struct FolderNode {
     pub rel_path: String,
     pub name: String,
     pub direct_count: i64,
+    pub pinned: bool,
+    pub newest_taken_at: Option<String>,
+    pub cover_media_id: Option<i64>,
+    pub cover_rotation: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,13 +145,28 @@ impl Database {
             let mut stmt = conn.prepare(
                 r#"
                 SELECT
-                    f.id, f.root_id, f.parent_id, f.rel_path, f.name,
-                    (SELECT COUNT(*) FROM media_items m WHERE m.folder_id = f.id) AS direct_count
+                    f.id,
+                    f.root_id,
+                    f.parent_id,
+                    f.rel_path,
+                    f.name,
+                    COUNT(m.id) AS direct_count,
+                    f.pinned,
+                    MAX(m.taken_at) AS newest_taken_at,
+                    (
+                        SELECT m2.id
+                        FROM media_items m2
+                        WHERE m2.folder_id = f.id
+                        ORDER BY COALESCE(m2.taken_at, '') DESC, m2.id DESC
+                        LIMIT 1
+                    ) AS cover_media_id
                 FROM folders f
+                LEFT JOIN media_items m ON m.folder_id = f.id
+                GROUP BY f.id
                 ORDER BY f.root_id ASC, f.rel_path ASC
                 "#,
             )?;
-            let rows = stmt
+            let mut rows = stmt
                 .query_map([], |row| {
                     Ok(FolderNode {
                         id: row.get(0)?,
@@ -156,10 +175,46 @@ impl Database {
                         rel_path: row.get(3)?,
                         name: row.get(4)?,
                         direct_count: row.get(5)?,
+                        pinned: row.get::<_, i32>(6)? != 0,
+                        newest_taken_at: row.get(7)?,
+                        cover_media_id: row.get(8)?,
+                        cover_rotation: 0,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
+
+            let mut rot_stmt =
+                conn.prepare("SELECT user_rotation FROM media_items WHERE id = ?1")?;
+            for f in &mut rows {
+                if let Some(cid) = f.cover_media_id {
+                    f.cover_rotation = rot_stmt
+                        .query_row(params![cid], |r| r.get(0))
+                        .optional()?
+                        .unwrap_or(0);
+                }
+            }
             Ok(rows)
+        })
+    }
+
+    pub fn toggle_folder_pin(&self, folder_id: i64) -> AppResult<bool> {
+        self.with_conn(|conn| {
+            let cur: Option<i32> = conn
+                .query_row(
+                    "SELECT pinned FROM folders WHERE id = ?1",
+                    params![folder_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(val) = cur else {
+                return Err(AppError::NotFound(format!("Ordner {folder_id}")));
+            };
+            let next = if val == 0 { 1 } else { 0 };
+            conn.execute(
+                "UPDATE folders SET pinned = ?1 WHERE id = ?2",
+                params![next, folder_id],
+            )?;
+            Ok(next != 0)
         })
     }
 
@@ -167,6 +222,7 @@ impl Database {
         &self,
         folder_id: i64,
         media_filter: Option<&str>,
+        sort: Option<&str>,
     ) -> AppResult<Vec<MediaItemDto>> {
         self.with_conn(|conn| {
             let (where_filter, filter_param): (&str, Option<&str>) = match media_filter {
@@ -174,8 +230,12 @@ impl Database {
                 Some("collage") => (" AND m.media_type = ?2", Some("collage")),
                 _ => ("", None),
             };
+            let order_sql = match sort {
+                Some("oldest") => "COALESCE(m.taken_at, '') ASC, LOWER(m.filename) ASC",
+                _ => "COALESCE(m.taken_at, '') DESC, LOWER(m.filename) DESC",
+            };
             let sql = format!(
-                "{BASE_MEDIA_SELECT} WHERE m.folder_id = ?1 {where_filter} ORDER BY COALESCE(m.taken_at, '') ASC, LOWER(m.filename) ASC"
+                "{BASE_MEDIA_SELECT} WHERE m.folder_id = ?1 {where_filter} ORDER BY {order_sql}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = if let Some(ft) = filter_param {

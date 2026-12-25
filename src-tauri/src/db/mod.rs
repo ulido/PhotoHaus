@@ -31,6 +31,9 @@ pub struct AppSettings {
     pub theme: String,                // "light" | "dark"
     pub thumb_size: u32,              // 120..360 px
     pub album_sort: String,           // "date_desc" | "name_asc"
+    pub sidebar_tab: String,          // "albums" | "folders"
+    pub folder_view_mode: String,     // "flat_date" | "tree_alpha"
+    pub folder_photo_sort: String,    // "newest" | "oldest"
     pub backup_enabled: bool,
     pub backup_dir: Option<String>,
     pub update_dir: Option<String>,
@@ -45,6 +48,9 @@ impl Default for AppSettings {
             theme: "light".to_string(),
             thumb_size: 200,
             album_sort: "date_desc".to_string(),
+            sidebar_tab: "albums".to_string(),
+            folder_view_mode: "flat_date".to_string(),
+            folder_photo_sort: "newest".to_string(),
             backup_enabled: true,
             backup_dir: None,
             update_dir: None,
@@ -74,6 +80,7 @@ CREATE TABLE IF NOT EXISTS folders (
     parent_id INTEGER REFERENCES folders(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     dir_mtime INTEGER,
+    pinned INTEGER NOT NULL DEFAULT 0,
     UNIQUE(root_id, rel_path)
 );
 
@@ -122,6 +129,7 @@ CREATE TABLE IF NOT EXISTS album_items (
 
 CREATE INDEX IF NOT EXISTS idx_album_items_order ON album_items(album_id, position);
 CREATE INDEX IF NOT EXISTS idx_media_folder ON media_items(folder_id);
+CREATE INDEX IF NOT EXISTS idx_media_folder_taken ON media_items(folder_id, taken_at DESC);
 CREATE INDEX IF NOT EXISTS idx_media_type ON media_items(media_type);
 CREATE INDEX IF NOT EXISTS idx_media_taken ON media_items(taken_at);
 CREATE INDEX IF NOT EXISTS idx_media_picasa_uid ON media_items(picasa_uid);
@@ -150,6 +158,7 @@ impl Database {
         }
         let conn = Connection::open(&db_path)?;
         conn.execute_batch(SCHEMA_SQL)?;
+        run_migrations(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             db_path,
@@ -178,6 +187,7 @@ impl Database {
             .map_err(|_| AppError::InvalidInput("Datenbank-Lock fehlgeschlagen".into()))?;
         let new_conn = Connection::open(&self.db_path)?;
         new_conn.execute_batch(SCHEMA_SQL)?;
+        run_migrations(&new_conn)?;
         *guard = new_conn;
         Ok(())
     }
@@ -295,6 +305,15 @@ impl Database {
         if let Some(v) = self.get_setting("album_sort")? {
             settings.album_sort = v;
         }
+        if let Some(v) = self.get_setting("sidebar_tab")? {
+            settings.sidebar_tab = v;
+        }
+        if let Some(v) = self.get_setting("folder_view_mode")? {
+            settings.folder_view_mode = v;
+        }
+        if let Some(v) = self.get_setting("folder_photo_sort")? {
+            settings.folder_photo_sort = v;
+        }
         if let Some(v) = self.get_setting("backup_enabled")? {
             settings.backup_enabled = v == "true";
         }
@@ -314,6 +333,9 @@ impl Database {
         self.set_setting("theme", &settings.theme)?;
         self.set_setting("thumb_size", &settings.thumb_size.clamp(120, 360).to_string())?;
         self.set_setting("album_sort", &settings.album_sort)?;
+        self.set_setting("sidebar_tab", &settings.sidebar_tab)?;
+        self.set_setting("folder_view_mode", &settings.folder_view_mode)?;
+        self.set_setting("folder_photo_sort", &settings.folder_photo_sort)?;
         self.set_setting("backup_enabled", if settings.backup_enabled { "true" } else { "false" })?;
         self.set_setting("backup_dir", settings.backup_dir.as_deref().unwrap_or(""))?;
         self.set_setting("update_dir", settings.update_dir.as_deref().unwrap_or(""))?;
@@ -323,6 +345,24 @@ impl Database {
         )?;
         Ok(())
     }
+}
+
+/// Idempotent migrations for existing PhotoHaus databases created by earlier releases.
+fn run_migrations(conn: &Connection) -> AppResult<()> {
+    let has_pinned: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(folders)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        cols.iter().any(|c| c == "pinned")
+    };
+    if !has_pinned {
+        conn.execute(
+            "ALTER TABLE folders ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 /// Checks whether a NAS or local root directory is currently mounted and readable.
