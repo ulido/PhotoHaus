@@ -203,8 +203,10 @@ function PhotoHausWorkspace({
     let unlisten: (() => void) | undefined;
     void listen<LibraryUpdatedEvent>("library-updated", (evt) => {
       void Promise.all([refreshSidebarAndStatus(), loadCurrentItems()]);
-      if (evt.payload.newFiles > 0) {
+      if (evt.payload.newFiles > 0 && evt.payload.removedFiles === 0) {
         notify(t.statusLiveNewFiles(evt.payload.newFiles));
+      } else if (evt.payload.newFiles > 0 || evt.payload.removedFiles > 0) {
+        notify(t.statusScanComplete(evt.payload.newFiles, evt.payload.removedFiles));
       }
     }).then((fn) => {
       unlisten = fn;
@@ -286,7 +288,7 @@ function PhotoHausWorkspace({
       notify(
         summary.cancelled
           ? t.statusScanCancelled
-          : t.statusScanComplete(summary.newFiles)
+          : t.statusScanComplete(summary.newFiles, summary.removedFiles)
       );
     } catch (e) {
       notify(String(e));

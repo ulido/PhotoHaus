@@ -651,32 +651,47 @@ fn test_fast_dir_mtime_scan_live_hot_folders_and_cancel() {
     db.toggle_folder_pin(iphone.id).unwrap();
 
     // 1. Re-scanning when nothing changed must skip ALL folders (folders_changed == 0!)
-    let (s0, ids0) = scan_all_roots_fast(&db, false, None).unwrap();
-    assert_eq!(s0.folders_changed, 0);
-    assert_eq!(s0.new_files, 0);
-    assert!(ids0.is_empty());
+    let o0 = scan_all_roots_fast(&db, false, None).unwrap();
+    assert_eq!(o0.summary.folders_changed, 0);
+    assert_eq!(o0.summary.new_files, 0);
+    assert!(o0.new_media_ids.is_empty());
 
     // 2. Simulate new iPhone photo landing on NAS (bump mtime by sleeping 1.1s for 1s filesystem granularity)
     std::thread::sleep(std::time::Duration::from_millis(1100));
     make_test_jpeg(&iphone_dir.join("ip2_new.jpg"), 80, 80, 180, 180, 180);
 
     // Tier 1 live hot-folder watcher detects it immediately while skipping unchanged 2020_Old!
-    let (s1, ids1) = scan_all_roots_fast(&db, true, None).unwrap();
-    assert_eq!(s1.folders_changed, 1);
-    assert_eq!(s1.new_files, 1);
-    assert_eq!(ids1.len(), 1);
+    let o1 = scan_all_roots_fast(&db, true, None).unwrap();
+    assert_eq!(o1.summary.folders_changed, 1);
+    assert_eq!(o1.summary.new_files, 1);
+    assert_eq!(o1.new_media_ids.len(), 1);
 
     // 3. Simulate brand-new top-level folder arriving on NAS
     std::thread::sleep(std::time::Duration::from_millis(1100));
     make_test_jpeg(&root_dir.join("2026_Ostern").join("ostern1.jpg"), 80, 80, 200, 200, 50);
-    let (s2, ids2) = scan_all_roots_fast(&db, true, None).unwrap();
-    assert_eq!(s2.new_files, 1);
-    assert_eq!(ids2.len(), 1);
+    let o2 = scan_all_roots_fast(&db, true, None).unwrap();
+    assert_eq!(o2.summary.new_files, 1);
+    assert_eq!(o2.new_media_ids.len(), 1);
 
-    // 4. Cancel flag stops scan immediately without hanging
+    // 4. Simulate deleting a leftover JPG inside an online folder -> fast scan removes it cleanly!
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::remove_file(iphone_dir.join("ip1.jpg")).unwrap();
+    let o_del = scan_all_roots_fast(&db, true, None).unwrap();
+    assert_eq!(o_del.summary.removed_files, 1);
+    assert_eq!(o_del.removed_media_ids.len(), 1);
+    let remaining_iphone = db.get_folder_items(iphone.id, None, None).unwrap();
+    assert_eq!(remaining_iphone.len(), 1);
+    assert_eq!(remaining_iphone[0].filename, "ip2_new.jpg");
+
+    // 5. Simulate deleting an entire folder -> fast scan prunes it while keeping NAS root safe!
+    std::fs::remove_dir_all(root_dir.join("2026_Ostern")).unwrap();
+    let o_dir_del = scan_all_roots_fast(&db, false, None).unwrap();
+    assert_eq!(o_dir_del.summary.removed_files, 1);
+
+    // 6. Cancel flag stops scan immediately without hanging
     let cancel = AtomicBool::new(true);
-    let (s3, _) = scan_all_roots_fast(&db, false, Some(&cancel)).unwrap();
-    assert!(s3.cancelled);
+    let o3 = scan_all_roots_fast(&db, false, Some(&cancel)).unwrap();
+    assert!(o3.summary.cancelled);
 }
 
 #[test]

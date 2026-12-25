@@ -140,8 +140,14 @@ export const en: Translations = {
     `Added ${n} item(s) to "${name}".`,
   statusRemovedFromAlbum: (n: number) =>
     `Removed ${n} item(s) from album (original files remain untouched).`,
-  statusScanComplete: (n: number) =>
-    n > 0 ? `Found ${n} new file(s).` : "Everything is up to date.",
+  statusScanComplete: (added: number, removed = 0) => {
+    if (added > 0 && removed > 0) {
+      return `Updated: ${added} added, ${removed} removed.`;
+    }
+    if (added > 0) return `Found ${added} new file(s).`;
+    if (removed > 0) return `Removed ${removed} deleted file(s) from PhotoHaus.`;
+    return "Everything is up to date.";
+  },
   collageBadge: "Collage",
   readonlyBadge: "Originals Protected",
   pinnedFolders: "Pinned Folders",

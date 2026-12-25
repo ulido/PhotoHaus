@@ -517,7 +517,7 @@ where
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| format!("Ordner {}", idx + 1));
 
-        ingest_walked_root_into_db(db, root.id, walked, |done, total| {
+        ingest_walked_root_into_db(db, root.id, root_path, walked, |done, total| {
             on_progress(ImportProgressEvent {
                 phase: "ingest".into(),
                 current: done,

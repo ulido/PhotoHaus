@@ -180,7 +180,7 @@ export function SettingsModal({
                     onNotify(
                       summary.cancelled
                         ? t.statusScanCancelled
-                        : t.statusScanComplete(summary.newFiles)
+                        : t.statusScanComplete(summary.newFiles, summary.removedFiles)
                     );
                   } catch (e) {
                     onNotify(String(e));

@@ -107,6 +107,7 @@ export interface ScanSummary {
   rootsOffline: string[];
   newFiles: number;
   updatedFiles: number;
+  removedFiles: number;
   skippedUnchanged: number;
   foldersChecked: number;
   foldersChanged: number;
@@ -117,6 +118,7 @@ export interface ScanSummary {
 export interface LibraryUpdatedEvent {
   newFiles: number;
   updatedFiles: number;
+  removedFiles: number;
   newMediaIds: number[];
 }
 

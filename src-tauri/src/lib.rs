@@ -117,17 +117,24 @@ pub fn run() {
                         scan_cancel_watch.store(false, Ordering::Relaxed);
                         let res = scan_all_roots_fast(&db_watch, false, Some(&scan_cancel_watch));
                         scan_running_watch.store(false, Ordering::SeqCst);
-                        if let Ok((summary, new_ids)) = res {
-                            if summary.new_files > 0 || summary.updated_files > 0 {
-                                if !new_ids.is_empty() {
-                                    thumbs_watch.prioritize(&new_ids);
+                        if let Ok(outcome) = res {
+                            for &mid in &outcome.removed_media_ids {
+                                thumbs_watch.invalidate_thumb(mid);
+                            }
+                            if outcome.summary.new_files > 0
+                                || outcome.summary.updated_files > 0
+                                || outcome.summary.removed_files > 0
+                            {
+                                if !outcome.new_media_ids.is_empty() {
+                                    thumbs_watch.prioritize(&outcome.new_media_ids);
                                 }
                                 let _ = handle.emit(
                                     "library-updated",
                                     LibraryUpdatedEvent {
-                                        new_files: summary.new_files,
-                                        updated_files: summary.updated_files,
-                                        new_media_ids: new_ids,
+                                        new_files: outcome.summary.new_files,
+                                        updated_files: outcome.summary.updated_files,
+                                        removed_files: outcome.summary.removed_files,
+                                        new_media_ids: outcome.new_media_ids,
                                     },
                                 );
                             }
@@ -154,17 +161,24 @@ pub fn run() {
                         scan_cancel_watch.store(false, Ordering::Relaxed);
                         let res = scan_all_roots_fast(&db_watch, true, Some(&scan_cancel_watch));
                         scan_running_watch.store(false, Ordering::SeqCst);
-                        if let Ok((summary, new_ids)) = res {
-                            if summary.new_files > 0 || summary.updated_files > 0 {
-                                if !new_ids.is_empty() {
-                                    thumbs_watch.prioritize(&new_ids);
+                        if let Ok(outcome) = res {
+                            for &mid in &outcome.removed_media_ids {
+                                thumbs_watch.invalidate_thumb(mid);
+                            }
+                            if outcome.summary.new_files > 0
+                                || outcome.summary.updated_files > 0
+                                || outcome.summary.removed_files > 0
+                            {
+                                if !outcome.new_media_ids.is_empty() {
+                                    thumbs_watch.prioritize(&outcome.new_media_ids);
                                 }
                                 let _ = handle.emit(
                                     "library-updated",
                                     LibraryUpdatedEvent {
-                                        new_files: summary.new_files,
-                                        updated_files: summary.updated_files,
-                                        new_media_ids: new_ids,
+                                        new_files: outcome.summary.new_files,
+                                        updated_files: outcome.summary.updated_files,
+                                        removed_files: outcome.summary.removed_files,
+                                        new_media_ids: outcome.new_media_ids,
                                     },
                                 );
                             }

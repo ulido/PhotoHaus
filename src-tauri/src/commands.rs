@@ -132,12 +132,15 @@ pub async fn scan_library(state: State<'_, AppState>) -> AppResult<ScanSummary> 
     let res = tokio::task::spawn_blocking(move || {
         let out = scan_all_roots_fast(&db, false, Some(&cancel));
         running.store(false, Ordering::SeqCst);
-        if let Ok((_, ref new_ids)) = out {
-            if !new_ids.is_empty() {
-                thumbs.prioritize(new_ids);
+        if let Ok(ref outcome) = out {
+            if !outcome.new_media_ids.is_empty() {
+                thumbs.prioritize(&outcome.new_media_ids);
+            }
+            for &mid in &outcome.removed_media_ids {
+                thumbs.invalidate_thumb(mid);
             }
         }
-        out.map(|(summary, _)| summary)
+        out.map(|outcome| outcome.summary)
     })
     .await
     .map_err(|e| AppError::InvalidInput(e.to_string()))?;
@@ -155,13 +158,19 @@ pub async fn deep_scan_library(state: State<'_, AppState>) -> AppResult<ScanSumm
     }
     state.scan_cancel.store(false, Ordering::Relaxed);
     let db = Arc::clone(&state.db);
+    let thumbs = Arc::clone(&state.thumbs);
     let cancel = Arc::clone(&state.scan_cancel);
     let running = Arc::clone(&state.scan_running);
 
     tokio::task::spawn_blocking(move || {
         let out = scan_all_roots_deep(&db, Some(&cancel));
         running.store(false, Ordering::SeqCst);
-        out
+        if let Ok(ref outcome) = out {
+            for &mid in &outcome.removed_media_ids {
+                thumbs.invalidate_thumb(mid);
+            }
+        }
+        out.map(|outcome| outcome.summary)
     })
     .await
     .map_err(|e| AppError::InvalidInput(e.to_string()))?

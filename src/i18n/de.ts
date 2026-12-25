@@ -138,8 +138,14 @@ export const de = {
     `${n} Eintrag/Einträge zu „${name}“ hinzugefügt.`,
   statusRemovedFromAlbum: (n: number) =>
     `${n} Eintrag/Einträge aus dem Album entfernt (Originaldateien bleiben erhalten).`,
-  statusScanComplete: (n: number) =>
-    n > 0 ? `${n} neue Datei(en) gefunden.` : "Alles aktuell — keine neuen Dateien gefunden.",
+  statusScanComplete: (added: number, removed = 0) => {
+    if (added > 0 && removed > 0) {
+      return `${added} neue und ${removed} entfernte Datei(en) aktualisiert.`;
+    }
+    if (added > 0) return `${added} neue Datei(en) gefunden.`;
+    if (removed > 0) return `${removed} gelöschte Datei(en) aus PhotoHaus entfernt.`;
+    return "Alles aktuell — keine Änderungen gefunden.";
+  },
   collageBadge: "Collage",
   readonlyBadge: "Originale geschützt",
   pinnedFolders: "Angeheftete Ordner",

@@ -2,7 +2,7 @@ use crate::db::{is_root_online, Database};
 use crate::error::{AppError, AppResult};
 use crate::picasa::normalize_key;
 use chrono::{DateTime, Utc};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -18,6 +18,7 @@ pub struct ScanSummary {
     pub roots_offline: Vec<String>,
     pub new_files: usize,
     pub updated_files: usize,
+    pub removed_files: usize,
     pub skipped_unchanged: usize,
     pub folders_checked: usize,
     pub folders_changed: usize,
@@ -31,7 +32,15 @@ pub struct ScanSummary {
 pub struct LibraryUpdatedEvent {
     pub new_files: usize,
     pub updated_files: usize,
+    pub removed_files: usize,
     pub new_media_ids: Vec<i64>,
+}
+
+#[derive(Debug, Default)]
+pub struct ScanOutcome {
+    pub summary: ScanSummary,
+    pub new_media_ids: Vec<i64>,
+    pub removed_media_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -394,7 +403,7 @@ pub fn scan_root_fast(
     root_path: &Path,
     only_hot_folders: bool,
     cancel: Option<&AtomicBool>,
-) -> AppResult<(ScanSummary, Vec<i64>)> {
+) -> AppResult<ScanOutcome> {
     if !is_root_online(root_path) {
         return Err(AppError::RootOffline(
             root_path.to_string_lossy().to_string(),
@@ -422,8 +431,13 @@ pub fn scan_root_fast(
     // Brand-new root with no catalogued folders yet -> do full initial walk
     if known_folders.is_empty() {
         let walked = walk_root_resilient_cancellable(root_path, cancel, &mut |_, _, _| {})?;
-        let summary = ingest_walked_root_into_db(db, root_id, &walked, |_, _| {})?;
-        return Ok((summary, vec![]));
+        let (summary, removed_media_ids) =
+            ingest_walked_root_into_db(db, root_id, root_path, &walked, |_, _| {})?;
+        return Ok(ScanOutcome {
+            summary,
+            new_media_ids: vec![],
+            removed_media_ids,
+        });
     }
 
     // Build set of folders to check:
@@ -463,6 +477,7 @@ pub fn scan_root_fast(
         ..Default::default()
     };
     let mut all_new_media_ids = Vec::new();
+    let mut all_removed_media_ids = Vec::new();
 
     // Queue of `(rel_path, is_brand_new_subtree)` folders that actually changed and need `readdir`
     let mut dirs_to_scan: VecDeque<(String, bool)> = VecDeque::new();
@@ -470,7 +485,11 @@ pub fn scan_root_fast(
     for (fid, rel_path, stored_mtime, _pinned) in &known_folders {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             summary.cancelled = true;
-            return Ok((summary, all_new_media_ids));
+            return Ok(ScanOutcome {
+                summary,
+                new_media_ids: all_new_media_ids,
+                removed_media_ids: all_removed_media_ids,
+            });
         }
         if only_hot_folders && !hot_ids.contains(fid) {
             continue;
@@ -483,14 +502,35 @@ pub fn scan_root_fast(
             root_path.join(rel_path)
         };
 
-        let Ok(meta) = std::fs::metadata(&abs_dir) else {
-            // Folder vanished or temporarily unreadable
-            if !is_root_online(root_path) {
-                return Err(AppError::RootOffline(
-                    root_path.to_string_lossy().to_string(),
-                ));
+        let meta = match std::fs::metadata(&abs_dir) {
+            Ok(m) => m,
+            Err(err) => {
+                if !is_root_online(root_path) {
+                    return Err(AppError::RootOffline(
+                        root_path.to_string_lossy().to_string(),
+                    ));
+                }
+                // If this subfolder itself was genuinely deleted while the NAS root & parent stay online,
+                // prune the vanished folder and its media rows cleanly.
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && !rel_path.is_empty()
+                    && abs_dir.parent().map(|p| p.exists()).unwrap_or(false)
+                    && is_root_online(root_path)
+                {
+                    let deleted_ids: Vec<i64> = db.with_conn(|conn| {
+                        let mut stmt = conn
+                            .prepare("SELECT id FROM media_items WHERE folder_id = ?1")?;
+                        let ids = stmt
+                            .query_map(params![fid], |r| r.get::<_, i64>(0))?
+                            .collect::<Result<Vec<i64>, _>>()?;
+                        conn.execute("DELETE FROM folders WHERE id = ?1", params![fid])?;
+                        Ok(ids)
+                    })?;
+                    summary.removed_files += deleted_ids.len();
+                    all_removed_media_ids.extend(deleted_ids);
+                }
+                continue;
             }
-            continue;
         };
 
         let disk_mtime = meta
@@ -513,7 +553,11 @@ pub fn scan_root_fast(
     while let Some((rel_dir, is_new_subtree)) = dirs_to_scan.pop_front() {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             summary.cancelled = true;
-            return Ok((summary, all_new_media_ids));
+            return Ok(ScanOutcome {
+                summary,
+                new_media_ids: all_new_media_ids,
+                removed_media_ids: all_removed_media_ids,
+            });
         }
         if !visited_scan.insert(rel_dir.clone()) {
             continue;
@@ -530,7 +574,11 @@ pub fn scan_root_fast(
             Ok(e) => e,
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
                 summary.cancelled = true;
-                return Ok((summary, all_new_media_ids));
+                return Ok(ScanOutcome {
+                    summary,
+                    new_media_ids: all_new_media_ids,
+                    removed_media_ids: all_removed_media_ids,
+                });
             }
             Err(err) => {
                 summary.io_errors.push(format!("{rel_dir}: {err}"));
@@ -619,7 +667,8 @@ pub fn scan_root_fast(
             media_entries.push((path, rel_posix, mtype.to_string(), file_size, file_mtime));
         }
 
-        // Upsert files for this single changed folder in one quick transaction
+        // Upsert files for this single changed folder & safely remove files deleted from disk
+        let mut seen_in_folder: HashSet<String> = HashSet::with_capacity(media_entries.len());
         db.with_conn(|conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mut insert_stmt = tx.prepare(
@@ -636,6 +685,7 @@ pub fn scan_root_fast(
             )?;
 
             for (abs_path, rel_posix, mut mtype, file_size, file_mtime) in media_entries {
+                seen_in_folder.insert(rel_posix.clone());
                 summary.total_seen += 1;
                 if mtype == "photo" {
                     if let Some(stem) = abs_path.file_stem() {
@@ -673,6 +723,22 @@ pub fn scan_root_fast(
                 }
             }
 
+            // Double-checked safe deletion: only remove entries that disappeared from an online folder
+            // and are independently verified missing on disk while the NAS root remains online.
+            if !existing_in_folder.is_empty() && is_root_online(root_path) && abs_dir.exists() {
+                let mut del_stmt = tx.prepare("DELETE FROM media_items WHERE id = ?1")?;
+                for (rel_path, &(mid, _, _)) in &existing_in_folder {
+                    if !seen_in_folder.contains(rel_path) {
+                        let abs_file = root_path.join(rel_path);
+                        if !abs_file.exists() && is_root_online(root_path) {
+                            del_stmt.execute(params![mid])?;
+                            all_removed_media_ids.push(mid);
+                            summary.removed_files += 1;
+                        }
+                    }
+                }
+            }
+
             // Record updated dir_mtime so subsequent scans skip this folder cleanly
             tx.execute(
                 "UPDATE folders SET dir_mtime = ?1 WHERE id = ?2",
@@ -690,7 +756,11 @@ pub fn scan_root_fast(
         db.mark_root_scanned(root_id)?;
     }
 
-    Ok((summary, all_new_media_ids))
+    Ok(ScanOutcome {
+        summary,
+        new_media_ids: all_new_media_ids,
+        removed_media_ids: all_removed_media_ids,
+    })
 }
 
 fn ensure_folder_in_db(
@@ -758,12 +828,15 @@ fn ensure_folder_in_db(
 }
 
 /// Ingests an already-walked root into SQLite in resumable chunks of 1,000 files.
+/// When the walk succeeded with zero I/O errors while online, removes files independently verified
+/// deleted from disk (never deleting anything if the NAS went offline).
 pub fn ingest_walked_root_into_db<F>(
     db: &Database,
     root_id: i64,
+    root_path: &Path,
     walked: &WalkedRoot,
     mut on_chunk_progress: F,
-) -> AppResult<ScanSummary>
+) -> AppResult<(ScanSummary, Vec<i64>)>
 where
     F: FnMut(usize, usize),
 {
@@ -919,39 +992,58 @@ where
         on_chunk_progress(done, total);
     }
 
-    if walked.io_errors.is_empty() && !seen_rel_paths.is_empty() {
+    let mut removed_media_ids = Vec::new();
+    if walked.io_errors.is_empty() && !seen_rel_paths.is_empty() && is_root_online(root_path) {
         db.with_conn(|conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let mut del_stmt = tx.prepare("DELETE FROM media_items WHERE id = ?1")?;
             for (rel_path, &(mid, _, _)) in &existing {
                 if !seen_rel_paths.contains(rel_path.as_str()) {
-                    let cur: Option<i32> = tx
-                        .query_row(
-                            "SELECT missing_on_disk FROM media_items WHERE id = ?1",
-                            params![mid],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if cur == Some(0) {
-                        tx.execute(
-                            "UPDATE media_items SET missing_on_disk = 1 WHERE id = ?1",
-                            params![mid],
-                        )?;
+                    let abs_file = root_path.join(rel_path);
+                    if !abs_file.exists() && is_root_online(root_path) {
+                        del_stmt.execute(params![mid])?;
+                        removed_media_ids.push(mid);
+                        summary.removed_files += 1;
                     }
                 }
             }
+            drop(del_stmt);
+
+            // Also prune vanished non-root folders that no longer exist on disk
+            let db_folders: Vec<(i64, String)> = {
+                let mut fstmt = tx.prepare(
+                    "SELECT id, rel_path FROM folders WHERE root_id = ?1 AND rel_path != ''",
+                )?;
+                let list = fstmt
+                    .query_map(params![root_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<(i64, String)>, _>>()?;
+                list
+            };
+            let walked_dir_set: HashSet<&str> =
+                walked.dirs.iter().map(|d| d.rel_path.as_str()).collect();
+            for (fid, f_rel) in db_folders {
+                if !walked_dir_set.contains(f_rel.as_str())
+                    && !root_path.join(&f_rel).exists()
+                    && is_root_online(root_path)
+                {
+                    tx.execute("DELETE FROM folders WHERE id = ?1", params![fid])?;
+                }
+            }
+
             tx.commit()?;
             Ok(())
         })?;
     }
 
     db.mark_root_scanned(root_id)?;
-    Ok(summary)
+    Ok((summary, removed_media_ids))
 }
 
 /// Deep full scan of a single root (checks every file's size/mtime).
 pub fn scan_root_into_db(db: &Database, root_id: i64, root_path: &Path) -> AppResult<ScanSummary> {
     let walked = walk_root_resilient(root_path, |_, _, _| {})?;
-    ingest_walked_root_into_db(db, root_id, &walked, |_, _| {})
+    let (summary, _) = ingest_walked_root_into_db(db, root_id, root_path, &walked, |_, _| {})?;
+    Ok(summary)
 }
 
 /// Fast incremental scan across all roots using `dir_mtime` skipping (~1-5s for 90k photos).
@@ -959,83 +1051,86 @@ pub fn scan_all_roots_fast(
     db: &Database,
     only_hot_folders: bool,
     cancel: Option<&AtomicBool>,
-) -> AppResult<(ScanSummary, Vec<i64>)> {
+) -> AppResult<ScanOutcome> {
     let roots = db.list_roots()?;
-    let mut total = ScanSummary::default();
-    let mut new_ids = Vec::new();
+    let mut out = ScanOutcome::default();
     for root in roots {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
-            total.cancelled = true;
+            out.summary.cancelled = true;
             break;
         }
         let p = PathBuf::from(&root.path);
         match scan_root_fast(db, root.id, &p, only_hot_folders, cancel) {
-            Ok((part, ids)) => {
-                total.roots_scanned += part.roots_scanned;
-                total.new_files += part.new_files;
-                total.updated_files += part.updated_files;
-                total.skipped_unchanged += part.skipped_unchanged;
-                total.folders_checked += part.folders_checked;
-                total.folders_changed += part.folders_changed;
-                total.total_seen += part.total_seen;
-                total.io_errors.extend(part.io_errors);
-                total.cancelled |= part.cancelled;
-                new_ids.extend(ids);
+            Ok(part) => {
+                out.summary.roots_scanned += part.summary.roots_scanned;
+                out.summary.new_files += part.summary.new_files;
+                out.summary.updated_files += part.summary.updated_files;
+                out.summary.removed_files += part.summary.removed_files;
+                out.summary.skipped_unchanged += part.summary.skipped_unchanged;
+                out.summary.folders_checked += part.summary.folders_checked;
+                out.summary.folders_changed += part.summary.folders_changed;
+                out.summary.total_seen += part.summary.total_seen;
+                out.summary.io_errors.extend(part.summary.io_errors);
+                out.summary.cancelled |= part.summary.cancelled;
+                out.new_media_ids.extend(part.new_media_ids);
+                out.removed_media_ids.extend(part.removed_media_ids);
             }
             Err(AppError::RootOffline(_)) => {
-                total.roots_offline.push(root.path);
+                out.summary.roots_offline.push(root.path);
             }
             Err(AppError::Cancelled) => {
-                total.cancelled = true;
+                out.summary.cancelled = true;
                 break;
             }
             Err(e) => return Err(e),
         }
     }
-    Ok((total, new_ids))
+    Ok(out)
 }
 
 /// Deep verification scan across all roots (optional button inside Settings).
 pub fn scan_all_roots_deep(
     db: &Database,
     cancel: Option<&AtomicBool>,
-) -> AppResult<ScanSummary> {
+) -> AppResult<ScanOutcome> {
     let roots = db.list_roots()?;
-    let mut total = ScanSummary::default();
+    let mut out = ScanOutcome::default();
     for root in roots {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
-            total.cancelled = true;
+            out.summary.cancelled = true;
             break;
         }
         let p = PathBuf::from(&root.path);
         match walk_root_resilient_cancellable(&p, cancel, &mut |_, _, _| {}) {
             Ok(walked) => {
-                let part = ingest_walked_root_into_db(db, root.id, &walked, |_, _| {})?;
-                total.roots_scanned += part.roots_scanned;
-                total.new_files += part.new_files;
-                total.updated_files += part.updated_files;
-                total.skipped_unchanged += part.skipped_unchanged;
-                total.folders_checked += part.folders_checked;
-                total.folders_changed += part.folders_changed;
-                total.total_seen += part.total_seen;
-                total.io_errors.extend(part.io_errors);
+                let (part, removed) =
+                    ingest_walked_root_into_db(db, root.id, &p, &walked, |_, _| {})?;
+                out.summary.roots_scanned += part.roots_scanned;
+                out.summary.new_files += part.new_files;
+                out.summary.updated_files += part.updated_files;
+                out.summary.removed_files += part.removed_files;
+                out.summary.skipped_unchanged += part.skipped_unchanged;
+                out.summary.folders_checked += part.folders_checked;
+                out.summary.folders_changed += part.folders_changed;
+                out.summary.total_seen += part.total_seen;
+                out.summary.io_errors.extend(part.io_errors);
+                out.removed_media_ids.extend(removed);
             }
             Err(AppError::RootOffline(_)) => {
-                total.roots_offline.push(root.path);
+                out.summary.roots_offline.push(root.path);
             }
             Err(AppError::Cancelled) => {
-                total.cancelled = true;
+                out.summary.cancelled = true;
                 break;
             }
             Err(e) => return Err(e),
         }
     }
-    Ok(total)
+    Ok(out)
 }
 
 pub fn scan_all_roots(db: &Database) -> AppResult<ScanSummary> {
-    let (summary, _) = scan_all_roots_fast(db, false, None)?;
-    Ok(summary)
+    Ok(scan_all_roots_fast(db, false, None)?.summary)
 }
 
 fn dir_mtime_secs(path: &Path) -> i64 {
