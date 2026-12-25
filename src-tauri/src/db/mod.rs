@@ -384,6 +384,28 @@ fn run_migrations(conn: &Connection) -> AppResult<()> {
             [],
         )?;
     }
+
+    // One-time migration: rebuild cached HEIC thumbnails so EXIF orientation (and capture date)
+    // preserved by macOS `sips` is baked upright into WebP thumbnails.
+    let rebuilt_heic: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'migration_rebuild_heic_thumbs_v1'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if rebuilt_heic.is_none() {
+        conn.execute(
+            "UPDATE media_items
+             SET thumb_status = 'pending', width = NULL, height = NULL
+             WHERE LOWER(filename) LIKE '%.heic' OR LOWER(filename) LIKE '%.heif'",
+            [],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('migration_rebuild_heic_thumbs_v1', '1')",
+            [],
+        )?;
+    }
     Ok(())
 }
 

@@ -210,6 +210,7 @@ export function Lightbox({
             onError={() => setFullFallback(true)}
             onClick={() => setZoomed((z) => !z)}
             style={{
+              imageOrientation: "from-image",
               transform:
                 !fullFallback && item.userRotation !== 0
                   ? `rotate(${item.userRotation}deg)`

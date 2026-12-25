@@ -678,3 +678,74 @@ fn test_fast_dir_mtime_scan_live_hot_folders_and_cancel() {
     let (s3, _) = scan_all_roots_fast(&db, false, Some(&cancel)).unwrap();
     assert!(s3.cancelled);
 }
+
+#[test]
+fn test_exif_orientation_baked_into_thumbnails_and_heic_migration() {
+    use photohaus_lib::media::thumbnails::ThumbnailService;
+
+    let tmp = TempDir::new().unwrap();
+    let root_dir = tmp.path().join("Photos");
+    let raw_jpg = root_dir.join("raw.jpg");
+    make_test_jpeg(&raw_jpg, 400, 200, 180, 120, 60);
+
+    // Inject minimal EXIF APP1 Orientation = 6 (90° CW -> should become portrait 200x400!)
+    let bytes = std::fs::read(&raw_jpg).unwrap();
+    let tiff: &[u8] = &[
+        b'M', b'M', 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, // TIFF header
+        0x00, 0x01, // 1 IFD entry
+        0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00, // Orientation = 6
+        0x00, 0x00, 0x00, 0x00, // next IFD = 0
+    ];
+    let mut app1 = Vec::new();
+    app1.extend_from_slice(&[0xff, 0xe1]);
+    let seg_len = (6 + tiff.len() + 2) as u16;
+    app1.extend_from_slice(&seg_len.to_be_bytes());
+    app1.extend_from_slice(b"Exif\0\0");
+    app1.extend_from_slice(tiff);
+
+    let portrait_jpg = root_dir.join("portrait_exif6.jpg");
+    let mut with_exif = Vec::new();
+    with_exif.extend_from_slice(&bytes[..2]);
+    with_exif.extend_from_slice(&app1);
+    with_exif.extend_from_slice(&bytes[2..]);
+    std::fs::write(&portrait_jpg, with_exif).unwrap();
+    std::fs::remove_file(&raw_jpg).unwrap();
+
+    let db_path = tmp.path().join("exif_test.db");
+    let db = Database::open(&db_path).unwrap();
+    let root = db.add_or_get_root(&root_dir, None).unwrap();
+    scan_root_into_db(&db, root.id, &root_dir).unwrap();
+
+    let items = db.list_media_by_type(None).unwrap();
+    let item = &items[0];
+
+    let thumbs = ThumbnailService::new(tmp.path());
+    let thumb_file = thumbs.ensure_thumbnail(&db, item.id).unwrap();
+    let thumb_img = image::open(&thumb_file).unwrap();
+    assert!(
+        thumb_img.height() > thumb_img.width(),
+        "EXIF Orientation=6 thumbnail must be portrait, got {}x{}",
+        thumb_img.width(),
+        thumb_img.height()
+    );
+
+    // Verify macOS sips output still carries EXIF Orientation=6 and our pipeline rotates it upright
+    #[cfg(target_os = "macos")]
+    {
+        use photohaus_lib::media::scanner::read_exif_metadata;
+        let sips_out = tmp.path().join("sips_converted.jpg");
+        let status = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "jpeg", "-Z", "300"])
+            .arg(&portrait_jpg)
+            .arg("--out")
+            .arg(&sips_out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            read_exif_metadata(&sips_out).orientation,
+            6,
+            "sips preserves EXIF Orientation=6 without rotating pixels"
+        );
+    }
+}

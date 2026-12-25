@@ -188,10 +188,42 @@ impl ThumbnailService {
         } else if is_heic(src_path) {
             let tmp_jpg = dest_webp.with_extension("heic.jpg");
             decode_heic_to_jpeg(src_path, &tmp_jpg, Some(THUMB_MAX_EDGE * 2))?;
+
+            // macOS `sips` preserves unrotated pixels + EXIF Orientation tag in the output JPEG
+            // (whereas ffmpeg auto-rotates pixels and resets Orientation to 1). Reading EXIF from
+            // `tmp_jpg` gives the exact remaining orientation needed without ever double-rotating!
+            let tmp_exif = read_exif_metadata(&tmp_jpg);
+            let src_exif = if tmp_exif.taken_at.is_none() || tmp_exif.orientation == 1 {
+                read_exif_metadata(src_path)
+            } else {
+                tmp_exif.clone()
+            };
+
             let loaded = image::open(&tmp_jpg)
                 .map_err(|e| AppError::Image(format!("HEIC-Vorschau lesen: {e}")))?;
             let _ = std::fs::remove_file(&tmp_jpg);
-            loaded
+
+            let oriented = apply_exif_orientation(loaded, tmp_exif.orientation);
+
+            if item.width.is_none() || item.height.is_none() {
+                let _ = db.update_media_exif(
+                    item.id,
+                    if tmp_exif.orientation != 1 {
+                        tmp_exif.orientation
+                    } else {
+                        src_exif.orientation
+                    },
+                    tmp_exif.taken_at.as_deref().or(src_exif.taken_at.as_deref()),
+                    tmp_exif.caption.as_deref().or(src_exif.caption.as_deref()),
+                );
+                let _ = db.update_media_dimensions(
+                    item.id,
+                    Some(oriented.width() as i64),
+                    Some(oriented.height() as i64),
+                    None,
+                );
+            }
+            oriented
         } else {
             // Read EXIF lazily on first thumbnail open (avoids 90k SMB file opens during initial scan)
             let exif_orientation = if item.width.is_none() || item.height.is_none() {

@@ -469,10 +469,11 @@ where
                         None
                     },
                 )?;
+                let tmp_orientation = read_exif_metadata(&tmp).orientation;
                 let loaded = image::open(&tmp)
                     .map_err(|e| AppError::Image(format!("HEIC export {}: {e}", item.filename)))?;
                 let _ = std::fs::remove_file(&tmp);
-                loaded
+                apply_exif_orientation(loaded, tmp_orientation)
             } else {
                 let orientation = if item.width.is_none() {
                     read_exif_metadata(&src_path).orientation
