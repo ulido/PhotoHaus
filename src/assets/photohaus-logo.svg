@@ -1,0 +1,43 @@
+<svg width="1024" height="1024" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="ph-clip">
+      <rect x="12" y="12" width="232" height="232" rx="54"/>
+    </clipPath>
+    <linearGradient id="ph-sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1d6fa5"/>
+      <stop offset="60%" stop-color="#56a7d9"/>
+      <stop offset="100%" stop-color="#bae6fd"/>
+    </linearGradient>
+    <linearGradient id="ph-roof" x1="0" y1="0" x2="1" y2="0.4">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+    <linearGradient id="ph-pic" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#93c5fd"/>
+      <stop offset="100%" stop-color="#fef9c3"/>
+    </linearGradient>
+    <filter id="ph-sh" filterUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <feDropShadow dx="0" dy="5" stdDeviation="4.5" flood-color="#0c2a3e" flood-opacity="0.34"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#ph-clip)">
+    <rect x="12" y="12" width="232" height="232" fill="url(#ph-sky)"/>
+    <ellipse cx="64" cy="64" rx="44" ry="12" fill="#ffffff" opacity="0.18"/>
+    <ellipse cx="196" cy="54" rx="38" ry="10" fill="#ffffff" opacity="0.15"/>
+    <path d="M12 162 L48 122 L88 148 L138 114 L182 146 L216 118 L244 148 L244 244 L12 244 Z" fill="#476b8a" opacity="0.58"/>
+    <path d="M48 122 L58 133 L50 134 L44 130 L39 133 Z" fill="#ffffff" opacity="0.45"/>
+    <path d="M216 118 L226 130 L218 131 L212 127 L207 130 Z" fill="#ffffff" opacity="0.45"/>
+    <path d="M12 188 Q68 160 128 178 T244 174 L244 244 L12 244 Z" fill="#276749" opacity="0.78"/>
+    <path d="M12 208 Q84 188 152 204 T244 198 L244 244 L12 244 Z" fill="#1c4532" opacity="0.82"/>
+  </g>
+
+  <rect x="52" y="108" width="118" height="96" rx="12" fill="#e2e8f0" transform="rotate(-8 111 156)"/>
+  <rect x="86" y="108" width="118" height="96" rx="12" fill="#f8fafc" transform="rotate(8 145 156)"/>
+  <rect x="62" y="106" width="132" height="106" rx="14" fill="#ffffff" filter="url(#ph-sh)"/>
+  <rect x="74" y="118" width="108" height="72" rx="7" fill="url(#ph-pic)"/>
+  <circle cx="152" cy="138" r="11" fill="#f59e0b"/>
+  <path d="M74 190 L110 144 L140 176 L156 158 L182 190 Z" fill="#1e3a8a"/>
+  <path d="M110 144 L121 157 L111 160 L102 154 Z" fill="#ffffff" opacity="0.9"/>
+  <path d="M38 112 L128 46 L218 112" fill="none" stroke="url(#ph-roof)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" filter="url(#ph-sh)"/>
+</svg>

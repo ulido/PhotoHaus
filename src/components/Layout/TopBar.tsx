@@ -9,6 +9,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import logoUrl from "../../assets/photohaus-logo.svg";
 import { useI18n } from "../../i18n";
 import type { MediaFilter, UndoState } from "../../types";
 
@@ -42,12 +43,11 @@ export function TopBar({
     <header className="flex flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-3 shrink-0">
       {/* Brand + Read-only reassurance badge */}
       <div className="flex items-center gap-2.5 pr-2">
-        <div
-          className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent text-white font-bold text-lg shadow-sm"
-          aria-hidden="true"
-        >
-          P
-        </div>
+        <img
+          src={logoUrl}
+          alt=""
+          className="h-10 w-10 shrink-0 drop-shadow-sm"
+        />
         <div className="leading-tight">
           <div className="text-lg font-bold tracking-tight text-ink">{t.appName}</div>
           <div className="flex items-center gap-1 text-xs text-muted">
