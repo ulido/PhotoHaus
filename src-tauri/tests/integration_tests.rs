@@ -325,7 +325,7 @@ fn test_full_import_persistent_reorder_undo_backup_and_readonly_export() {
 
 #[test]
 fn test_nas_update_manifest_and_full_hd_export() {
-    use photohaus_lib::updater::check_nas_update;
+    use photohaus_lib::updater::{check_nas_update, EMBEDDED_UPDATE_PUBKEY};
 
     let tmp = TempDir::new().unwrap();
     let upd_dir = tmp.path().join("_PhotoHaus_Updates");
@@ -335,7 +335,9 @@ fn test_nas_update_manifest_and_full_hd_export() {
     let none = check_nas_update(&upd_dir).unwrap();
     assert!(!none.update_available);
 
-    // 2. Newer version manifest + archive -> detected cleanly
+    // 2. Newer version manifest + unsigned archive:
+    //    - When PHOTOHAUS_UPDATE_PUBKEY is compiled in (CI release builds), unsigned updates MUST be rejected!
+    //    - When no pubkey is embedded (local dev builds), manifest + archive are detected cleanly.
     std::fs::write(upd_dir.join("PhotoHaus_9.9.0_universal.app.tar.gz"), b"fake-archive").unwrap();
     std::fs::write(
         upd_dir.join("latest.json"),
@@ -346,9 +348,17 @@ fn test_nas_update_manifest_and_full_hd_export() {
         }"#,
     )
     .unwrap();
-    let found = check_nas_update(&upd_dir).unwrap();
-    assert!(found.update_available);
-    assert_eq!(found.latest_version.as_deref(), Some("9.9.0"));
+    let check_res = check_nas_update(&upd_dir);
+    if EMBEDDED_UPDATE_PUBKEY.is_some() {
+        assert!(
+            check_res.is_err(),
+            "Unsigned update must be rejected when PHOTOHAUS_UPDATE_PUBKEY is embedded"
+        );
+    } else {
+        let found = check_res.unwrap();
+        assert!(found.update_available);
+        assert_eq!(found.latest_version.as_deref(), Some("9.9.0"));
+    }
 
     // 3. Full HD export downscales large photos to <= 1920px while leaving originals untouched
     let nas_root = tmp.path().join("Photos");
