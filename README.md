@@ -1,53 +1,54 @@
 # PhotoHaus
 
-Modern, lightweight, cross-platform native replacement for **Picasa** — built with **Tauri v2 (Rust + React/TypeScript + Tailwind CSS v3)** and designed specifically for managing a large (~2 TB) NAS photo/video/collage library with a calm, senior-friendly German-first interface.
+A modern, lightweight, cross-platform native desktop replacement for **Picasa** — built with **Tauri v2 (Rust + React + TypeScript)** and designed for organizing large photo, video, and collage collections with a calm, approachable interface.
 
-## Core Principles
-- **Strict Read-Only Originals**: Original files on the NAS are never modified, renamed, or deleted. All album orders, captions, and non-destructive 90° rotations are stored strictly in a local SQLite database.
-- **Crash-Proof Persistent Ordering**: SQLite in `WAL` + `synchronous=FULL` mode on the local SSD + 50-step persistent Undo log + automatic atomic backups (`VACUUM INTO` + human-readable JSON) into a separate `_PhotoHaus_Backup/` folder.
-- **Complete Picasa Import**: Imports `.picasa.ini`, `.pal` XML album orders, `Picasa2/db3` `.pmp` tables, and rendered Picasa collages (`.cxf` + `.jpg`, with macOS NFD ↔ Windows NFC normalization and automatic album linking).
-- **2016 Intel MacBook Pro (macOS 12 Monterey+) Ready**: Compiles as a Universal macOS binary (`x86_64` + `arm64`), targets Safari 15.6 / macOS 12 `WKWebView`, caps thumbnail concurrency for quiet thermals, and supports bundled `ffmpeg`/`ffprobe` sidecars for legacy AVI/WMV/MPG/MTS videos.
+## Highlights
+
+- **Strictly Read-Only Originals**: Original photos and videos are never modified, renamed, or deleted. All albums, custom photo ordering, captions, and non-destructive 90° rotations are stored in a local SQLite database.
+- **Crash-Proof Persistent Ordering**: Drag-and-drop album reordering is saved atomically to SQLite (`WAL` + `synchronous=FULL`) with a 50-step Undo stack and optional automatic backups (`VACUUM INTO` + portable JSON).
+- **One-Time Picasa Import**: Imports Picasa albums, exact photo ordering, dates, descriptions, captions, non-destructive rotations, and rendered Picasa collages (`.picasa.ini`, `.pal`, `Picasa2/db3`, and `.cxf` + `.jpg`).
+- **Built for Large NAS / Local Libraries**: Incremental `dir_mtime` scanning, live detection for pinned & recent folders, priority-queued local WebP thumbnails, offline preview browsing when a NAS is disconnected, and support for JPEG, PNG, HEIC/HEIF, MP4/MOV, and legacy AVI/WMV/MPG/MTS videos.
+- **Simple Album Export**: One-click export to USB sticks or folders with sequential order prefixes (`001_...`), baked non-destructive rotations, optional Full HD resizing, and free-space checks.
+- **Senior-Friendly UI (German & English)**: Warm, high-contrast Light Mode by default (optional Dark Mode), clear Icon + Text buttons, tabbed **Albums / Folders** sidebar with folder pinning, and a Picasa-style thumbnail zoom slider.
+- **Automatic In-App Updates**: Checks GitHub Releases automatically and offers one-click verified updates.
+
+## Download & Install (macOS)
+
+Download the latest Universal macOS `.dmg` (Apple Silicon & Intel, macOS 12 Monterey or newer) from the [Releases](https://github.com/ulido/PhotoHaus/releases) page and drag **PhotoHaus** into your **Applications** folder.
 
 ## Local Development
+
+### Prerequisites
+- Node.js 20+
+- Rust (`rustup`, `cargo`)
+- `ffmpeg` / `ffprobe` (optional, for video thumbnails and legacy AVI/WMV/MTS playback)
+
+### Run in Dev Mode
 
 ```bash
 # 1. Install frontend dependencies
 npm install
 
-# 2. Generate a local offline dev photo library (combines real testdata/ collages + synthetic photos/videos/Picasa metadata)
+# 2. Generate a self-contained local sample library (photos, videos, Picasa metadata)
 npm run dev:fixture
 
-# 3. Run PhotoHaus with an isolated dev database (never touches your real library!)
+# 3. Launch PhotoHaus with an isolated dev database
 PHOTOHAUS_DATA_DIR=/tmp/photohaus-dev npm run tauri dev
 ```
 
-## Automated Tests
+### Run Tests
 
 ```bash
-# Rust backend & integration tests (includes real testdata/ collages, crash recovery, offline NAS & SHA-256 read-only checks)
+# Rust backend & integration tests
 cd src-tauri && cargo test
 
-# Frontend TypeScript & unit tests
+# Frontend typecheck & unit tests
 npm run typecheck && npm test
 ```
 
-## Building a Universal macOS Release (Intel 2016 MBP + Apple Silicon)
+### Build Locally (macOS Universal)
 
 ```bash
-# One-time setup on Apple Silicon dev Mac:
-rustup target add x86_64-apple-darwin
-
-# Build Universal .app & .dmg (macOS 12+ compatible):
+rustup target add x86_64-apple-darwin aarch64-apple-darwin
 MACOSX_DEPLOYMENT_TARGET=12.0 npx tauri build --target universal-apple-darwin
 ```
-
-## Private GitHub Releases & Signed NAS Updates
-
-1. Generate a free **Minisign** signing keypair once (`brew install minisign && minisign -G -p photohaus.pub -s photohaus.key`).
-2. Store `PHOTOHAUS_UPDATE_PUBKEY` (contents of `photohaus.pub`), `MINISIGN_SECRET_KEY` (contents of `photohaus.key`), and `MINISIGN_PASSWORD` in your **private** GitHub repository's **Actions Secrets**.
-3. Push a version tag (`git tag v1.0.0 && git push origin v1.0.0`) — `.github/workflows/release.yml` builds and signs the Universal macOS release into a private GitHub Release.
-4. Download the release artifacts and deploy them atomically to the NAS update folder:
-   ```bash
-   ./scripts/deploy-update-to-nas.sh ./release-artifacts /Volumes/Photos/_PhotoHaus_Updates
-   ```
-5. PhotoHaus automatically verifies the cryptographic Minisign signature and prompts the user with a one-click **"Jetzt aktualisieren"** button.

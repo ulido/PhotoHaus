@@ -211,7 +211,9 @@ export interface UpdateCheckResult {
   notesDe: string | null;
   notesEn: string | null;
   pubDate: string | null;
-  archivePath: string | null;
+  archiveFilename: string | null;
+  signatureFilename: string | null;
+  inlineSignature: string | null;
   signatureVerified: boolean;
 }
 

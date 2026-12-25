@@ -235,7 +235,7 @@ pub fn run() {
             commands::list_backups,
             commands::restore_backup,
             commands::check_for_update,
-            commands::apply_nas_update,
+            commands::apply_update,
         ])
         .build(tauri::generate_context!())
         .expect("PhotoHaus konnte nicht gestartet werden")

@@ -22,7 +22,7 @@ jobs:
       PHOTOHAUS_UPDATE_PUBKEY: ${{ secrets.PHOTOHAUS_UPDATE_PUBKEY }}
 
     steps:
-      - name: Checkout private repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Node.js
@@ -31,7 +31,7 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: "Setup Rust (Universal arm64 + x86_64 for 2016 Intel MBP)"
+      - name: "Setup Rust (Universal arm64 + x86_64)"
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -62,7 +62,7 @@ jobs:
             npx tauri build --target universal-apple-darwin
           fi
 
-      - name: Package & sign NAS update archive (.app.tar.gz + latest.json)
+      - name: Package & sign macOS update archive (.app.tar.gz + latest.json)
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
@@ -110,7 +110,7 @@ jobs:
               json.dump(manifest, f, indent=2, ensure_ascii=False)
           PY
 
-      - name: Upload artifacts to Private GitHub Release
+      - name: Upload artifacts to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:

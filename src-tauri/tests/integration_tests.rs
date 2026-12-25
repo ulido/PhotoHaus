@@ -339,40 +339,55 @@ fn test_full_import_persistent_reorder_undo_backup_and_readonly_export() {
 }
 
 #[test]
-fn test_nas_update_manifest_and_full_hd_export() {
-    use photohaus_lib::updater::{check_nas_update, EMBEDDED_UPDATE_PUBKEY};
+fn test_github_update_manifest_and_full_hd_export() {
+    use photohaus_lib::updater::{evaluate_manifest, verify_update_signature, UpdateManifest, EMBEDDED_UPDATE_PUBKEY};
 
     let tmp = TempDir::new().unwrap();
-    let upd_dir = tmp.path().join("_PhotoHaus_Updates");
+    let upd_dir = tmp.path().join("staging");
     std::fs::create_dir_all(&upd_dir).unwrap();
 
-    // 1. Empty update dir -> no update
-    let none = check_nas_update(&upd_dir).unwrap();
-    assert!(!none.update_available);
-
-    // 2. Newer version manifest + unsigned archive:
-    //    - When PHOTOHAUS_UPDATE_PUBKEY is compiled in (CI release builds), unsigned updates MUST be rejected!
-    //    - When no pubkey is embedded (local dev builds), manifest + archive are detected cleanly.
-    std::fs::write(upd_dir.join("PhotoHaus_9.9.0_universal.app.tar.gz"), b"fake-archive").unwrap();
-    std::fs::write(
-        upd_dir.join("latest.json"),
-        r#"{
-          "version": "9.9.0",
-          "notesDe": "Neue Funktionen",
-          "archiveFilename": "PhotoHaus_9.9.0_universal.app.tar.gz"
-        }"#,
-    )
+    // 1. Older/current version manifest -> no update available
+    let same_res = evaluate_manifest(UpdateManifest {
+        version: "0.0.1".into(),
+        notes_de: None,
+        notes_en: None,
+        pub_date: None,
+        archive_filename: "PhotoHaus_0.0.1_universal.app.tar.gz".into(),
+        signature: None,
+        signature_filename: None,
+    })
     .unwrap();
-    let check_res = check_nas_update(&upd_dir);
+    assert!(!same_res.update_available);
+
+    // 2. Newer version manifest -> detected cleanly with default .sig filename
+    let newer_manifest = UpdateManifest {
+        version: "v9.9.0".into(),
+        notes_de: Some("Neue Funktionen".into()),
+        notes_en: None,
+        pub_date: None,
+        archive_filename: "PhotoHaus_9.9.0_universal.app.tar.gz".into(),
+        signature: None,
+        signature_filename: None,
+    };
+    let found = evaluate_manifest(newer_manifest.clone()).unwrap();
+    assert!(found.update_available);
+    assert_eq!(found.latest_version.as_deref(), Some("9.9.0"));
+    assert_eq!(
+        found.signature_filename.as_deref(),
+        Some("PhotoHaus_9.9.0_universal.app.tar.gz.sig")
+    );
+
+    // Unsigned archive MUST be rejected when EMBEDDED_UPDATE_PUBKEY is compiled in
+    let fake_archive = upd_dir.join("PhotoHaus_9.9.0_universal.app.tar.gz");
+    std::fs::write(&fake_archive, b"fake-archive").unwrap();
     if EMBEDDED_UPDATE_PUBKEY.is_some() {
-        assert!(
-            check_res.is_err(),
-            "Unsigned update must be rejected when PHOTOHAUS_UPDATE_PUBKEY is embedded"
-        );
-    } else {
-        let found = check_res.unwrap();
-        assert!(found.update_available);
-        assert_eq!(found.latest_version.as_deref(), Some("9.9.0"));
+        assert!(verify_update_signature(
+            Some(&upd_dir),
+            &newer_manifest,
+            &fake_archive,
+            EMBEDDED_UPDATE_PUBKEY
+        )
+        .is_err());
     }
 
     // 3. Full HD export downscales large photos to <= 1920px while leaving originals untouched
@@ -464,14 +479,14 @@ fn test_minisign2_slh_dsa_signature_verification() {
     };
 
     // Valid signature MUST verify cleanly using the full two-line .pub file!
-    let verified = verify_update_signature(tmp.path(), &manifest, &archive_path, Some(&pubkey_full))
+    let verified = verify_update_signature(Some(tmp.path()), &manifest, &archive_path, Some(&pubkey_full))
         .expect("Minisign 2 SLH-DSA signature should verify cleanly");
     assert!(verified);
 
     // Tampered archive MUST be rejected!
     std::fs::write(&archive_path, b"tampered-bytes").unwrap();
     assert!(
-        verify_update_signature(tmp.path(), &manifest, &archive_path, Some(&pubkey_full)).is_err(),
+        verify_update_signature(Some(tmp.path()), &manifest, &archive_path, Some(&pubkey_full)).is_err(),
         "Tampered archive must fail signature verification"
     );
 }

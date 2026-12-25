@@ -162,7 +162,7 @@ export const api = {
     invoke<void>("restore_backup", { backupPath }),
 
   checkForUpdate: () => invoke<UpdateCheckResult>("check_for_update"),
-  applyNasUpdate: () => invoke<string>("apply_nas_update"),
+  applyUpdate: () => invoke<string>("apply_update"),
 };
 
 export function formatBytes(bytes: number): string {

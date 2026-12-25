@@ -15,7 +15,7 @@ use crate::media::thumbnails::ThumbnailService;
 use crate::picasa::importer::{
     preview_picasa_import_with_progress, run_picasa_import, PicasaImportPreview, PicasaImportReport,
 };
-use crate::updater::{check_nas_update, install_nas_update, UpdateCheckResult};
+use crate::updater::{check_github_update, install_github_update, UpdateCheckResult};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,18 +52,6 @@ impl AppState {
             .into_iter()
             .find(|r| r.online)
             .map(|r| PathBuf::from(r.path).join("_PhotoHaus_Backup"))
-    }
-
-    pub fn effective_update_dir(&self) -> Option<PathBuf> {
-        let settings = self.db.get_settings().ok()?;
-        if let Some(custom) = settings.update_dir {
-            return Some(PathBuf::from(custom));
-        }
-        let roots = self.db.list_roots().ok()?;
-        roots
-            .into_iter()
-            .find(|r| r.online)
-            .map(|r| PathBuf::from(r.path).join("_PhotoHaus_Updates"))
     }
 }
 
@@ -464,9 +452,6 @@ pub async fn get_removable_drives(state: State<'_, AppState>) -> AppResult<Vec<R
     if let Some(bdir) = state.effective_backup_dir() {
         excluded.push(bdir);
     }
-    if let Some(udir) = state.effective_update_dir() {
-        excluded.push(udir);
-    }
     tokio::task::spawn_blocking(move || list_removable_drives(&excluded))
         .await
         .map_err(|e| AppError::InvalidInput(e.to_string()))
@@ -576,32 +561,28 @@ pub fn restore_backup(state: State<'_, AppState>, backup_path: String) -> AppRes
 }
 
 #[tauri::command]
-pub fn check_for_update(state: State<'_, AppState>) -> AppResult<UpdateCheckResult> {
-    let Some(dir) = state.effective_update_dir() else {
-        return Ok(UpdateCheckResult {
-            update_available: false,
-            current_version: env!("CARGO_PKG_VERSION").to_string(),
-            latest_version: None,
-            notes_de: None,
-            notes_en: None,
-            pub_date: None,
-            archive_path: None,
-            signature_verified: false,
-        });
-    };
-    check_nas_update(&dir)
+pub async fn check_for_update() -> AppResult<UpdateCheckResult> {
+    tokio::task::spawn_blocking(check_github_update)
+        .await
+        .map_err(|e| AppError::Update(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn apply_nas_update(app: AppHandle, state: State<'_, AppState>) -> AppResult<String> {
-    let dir = state.effective_update_dir().ok_or_else(|| {
-        AppError::Update("Update-Ordner nicht konfiguriert oder NAS nicht verbunden".into())
-    })?;
+pub async fn apply_update(app: AppHandle, state: State<'_, AppState>) -> AppResult<String> {
     // Create a safety backup right before applying the update
-    if let Some(bdir) = state.effective_backup_dir() {
-        let _ = state.db.create_backup(&bdir);
-    }
-    let version = install_nas_update(&dir, &state.app_data_dir)?;
+    let db = Arc::clone(&state.db);
+    let bdir = state.effective_backup_dir();
+    let app_data_dir = state.app_data_dir.clone();
+
+    let version = tokio::task::spawn_blocking(move || {
+        if let Some(dir) = bdir {
+            let _ = db.create_backup(&dir);
+        }
+        install_github_update(&app_data_dir)
+    })
+    .await
+    .map_err(|e| AppError::Update(e.to_string()))??;
+
     app.exit(0);
     Ok(version)
 }

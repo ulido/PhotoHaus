@@ -84,6 +84,7 @@ function PhotoHausWorkspace({
   });
 
   const [scanning, setScanning] = useState(false);
+  const [updatingApp, setUpdatingApp] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
 
@@ -412,7 +413,7 @@ function PhotoHausWorkspace({
         </div>
       )}
 
-      {/* Signed NAS Update Available Banner */}
+      {/* GitHub Release Update Available Banner */}
       {updateInfo?.updateAvailable && updateInfo.latestVersion && (
         <div
           role="status"
@@ -424,14 +425,24 @@ function PhotoHausWorkspace({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void api.applyNasUpdate()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-accent hover:bg-accent-hover px-3.5 py-1.5 font-semibold text-white min-h-[36px]"
+              disabled={updatingApp}
+              onClick={async () => {
+                setUpdatingApp(true);
+                try {
+                  await api.applyUpdate();
+                } catch (e) {
+                  notify(String(e));
+                  setUpdatingApp(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-60 px-3.5 py-1.5 font-semibold text-white min-h-[36px]"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
-              <span>{t.updateNow}</span>
+              <span>{updatingApp ? t.updatingNow : t.updateNow}</span>
             </button>
             <button
               type="button"
+              disabled={updatingApp}
               onClick={() => setUpdateInfo(null)}
               className="rounded-lg px-3 py-1.5 font-medium hover:bg-white/60 min-h-[36px]"
             >

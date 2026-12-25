@@ -103,12 +103,21 @@ export function SettingsModal({
   const handleCheckUpdate = async () => {
     setBusy(true);
     try {
-      await api.saveSettings(draft);
       const res = await api.checkForUpdate();
       setUpdateCheck(res);
     } catch (e) {
       onNotify(String(e));
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    setBusy(true);
+    try {
+      await api.applyUpdate();
+    } catch (e) {
+      onNotify(String(e));
       setBusy(false);
     }
   };
@@ -319,34 +328,20 @@ export function SettingsModal({
           )}
         </section>
 
-        {/* NAS Updates */}
+        {/* GitHub Releases Software Updates */}
         <section className="space-y-2.5 border-t border-line pt-5">
           <h2 className="text-base font-bold text-ink m-0">{t.settingsUpdates}</h2>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                const picked = await pickDirectory(t.settingsUpdates);
-                if (picked) setDraft({ ...draft, updateDir: picked });
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface hover:bg-subtle px-3.5 py-2 text-sm font-medium text-ink min-h-[40px]"
-            >
-              <FolderOpen className="w-4 h-4" aria-hidden="true" />
-              <span>{t.exportChooseFolder}</span>
-            </button>
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleCheckUpdate()}
               className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-subtle hover:bg-surface px-3.5 py-2 text-sm font-semibold text-ink min-h-[40px]"
             >
-              <RefreshCw className="w-4 h-4" aria-hidden="true" />
+              <RefreshCw className={`w-4 h-4 ${busy ? "animate-spin" : ""}`} aria-hidden="true" />
               <span>{t.settingsUpdateCheck}</span>
             </button>
           </div>
-          {draft.updateDir && (
-            <div className="text-xs font-mono text-muted">{draft.updateDir}</div>
-          )}
           {updateCheck && (
             <div className="rounded-xl border border-line bg-canvas p-3 text-sm">
               {updateCheck.updateAvailable && updateCheck.latestVersion ? (
@@ -356,11 +351,12 @@ export function SettingsModal({
                   </span>
                   <button
                     type="button"
-                    onClick={() => void api.applyNasUpdate()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white"
+                    disabled={busy}
+                    onClick={() => void handleInstallUpdate()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-60 px-4 py-2 text-sm font-semibold text-white"
                   >
                     <Download className="w-4 h-4" aria-hidden="true" />
-                    <span>{t.updateNow}</span>
+                    <span>{busy ? t.updatingNow : t.updateNow}</span>
                   </button>
                 </div>
               ) : (
