@@ -108,7 +108,16 @@ export interface ScanSummary {
   newFiles: number;
   updatedFiles: number;
   skippedUnchanged: number;
+  foldersChecked: number;
+  foldersChanged: number;
   totalSeen: number;
+  cancelled: boolean;
+}
+
+export interface LibraryUpdatedEvent {
+  newFiles: number;
+  updatedFiles: number;
+  newMediaIds: number[];
 }
 
 export interface PicasaImportPreview {

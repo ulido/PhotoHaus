@@ -168,7 +168,31 @@ export function SettingsModal({
         <section className="space-y-2.5 border-t border-line pt-5">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-bold text-ink m-0">{t.settingsRoots}</h2>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const summary = await api.deepScanLibrary();
+                    await onRootsChanged();
+                    onNotify(
+                      summary.cancelled
+                        ? t.statusScanCancelled
+                        : t.statusScanComplete(summary.newFiles)
+                    );
+                  } catch (e) {
+                    onNotify(String(e));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface hover:bg-subtle px-3 py-1.5 text-sm font-medium text-ink min-h-[38px]"
+              >
+                <RefreshCw className={`w-4 h-4 ${busy ? "animate-spin" : ""}`} aria-hidden="true" />
+                <span>{t.settingsDeepScan}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {

@@ -47,6 +47,8 @@ export const api = {
   removeLibraryRoot: (rootId: number) =>
     invoke<void>("remove_library_root", { rootId }),
   scanLibrary: () => invoke<ScanSummary>("scan_library"),
+  deepScanLibrary: () => invoke<ScanSummary>("deep_scan_library"),
+  cancelScan: () => invoke<void>("cancel_scan"),
 
   previewPicasa: (photoRoots: string[], picasaAppdataDir: string | null) =>
     invoke<PicasaImportPreview>("preview_picasa", {

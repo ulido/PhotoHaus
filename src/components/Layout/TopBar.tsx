@@ -25,6 +25,7 @@ interface TopBarProps {
   onUndo: () => void;
   scanning: boolean;
   onScan: () => void;
+  onCancelScan: () => void;
   onOpenSettings: () => void;
 }
 
@@ -39,6 +40,7 @@ export function TopBar({
   onUndo,
   scanning,
   onScan,
+  onCancelScan,
   onOpenSettings,
 }: TopBarProps) {
   const { lang, t } = useI18n();
@@ -154,15 +156,18 @@ export function TopBar({
 
         <button
           type="button"
-          onClick={onScan}
-          disabled={scanning}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 py-2 text-sm font-medium text-ink hover:bg-subtle min-h-[42px] disabled:opacity-60"
+          onClick={scanning ? onCancelScan : onScan}
+          className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium min-h-[42px] transition-colors ${
+            scanning
+              ? "border-accent bg-accent-soft text-accent hover:bg-subtle"
+              : "border-line bg-surface text-ink hover:bg-subtle"
+          }`}
         >
           <RefreshCw
             className={`w-4 h-4 ${scanning ? "animate-spin" : ""}`}
             aria-hidden="true"
           />
-          <span>{scanning ? t.scanning : t.scanNew}</span>
+          <span>{scanning ? t.cancelScan : t.scanNew}</span>
         </button>
 
         <button

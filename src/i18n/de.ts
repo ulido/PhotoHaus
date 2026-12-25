@@ -151,6 +151,11 @@ export const de = {
   sortOldestPhotos: "Älteste zuerst ↑",
   statusFolderPinned: (name: string) => `Ordner „${name}“ oben angeheftet.`,
   statusFolderUnpinned: (name: string) => `Ordner „${name}“ gelöst.`,
+  cancelScan: "Suche abbrechen",
+  statusScanCancelled: "Suche abgebrochen.",
+  statusLiveNewFiles: (n: number) =>
+    n === 1 ? "1 neues Foto automatisch gefunden." : `${n} neue Fotos automatisch gefunden.`,
+  settingsDeepScan: "Vollständige Prüfung",
 };
 
 export type Translations = typeof de;

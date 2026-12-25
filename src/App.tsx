@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
   ArrowDownUp,
@@ -31,6 +32,7 @@ import type {
   AppSettings,
   FolderNode,
   LibraryStatus,
+  LibraryUpdatedEvent,
   MediaFilter,
   MediaItem,
   UndoState,
@@ -196,6 +198,22 @@ function PhotoHausWorkspace({
       .catch(() => {});
   }, [refreshSidebarAndStatus]);
 
+  // Listen for live background watcher updates (e.g., new iPhone photos synced to NAS!)
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<LibraryUpdatedEvent>("library-updated", (evt) => {
+      void Promise.all([refreshSidebarAndStatus(), loadCurrentItems()]);
+      if (evt.payload.newFiles > 0) {
+        notify(t.statusLiveNewFiles(evt.payload.newFiles));
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [refreshSidebarAndStatus, loadCurrentItems, notify, t]);
+
   useEffect(() => {
     void loadCurrentItems();
     setSelectedIds(new Set());
@@ -265,12 +283,20 @@ function PhotoHausWorkspace({
     try {
       const summary = await api.scanLibrary();
       await Promise.all([refreshSidebarAndStatus(), loadCurrentItems()]);
-      notify(t.statusScanComplete(summary.newFiles));
+      notify(
+        summary.cancelled
+          ? t.statusScanCancelled
+          : t.statusScanComplete(summary.newFiles)
+      );
     } catch (e) {
       notify(String(e));
     } finally {
       setScanning(false);
     }
+  };
+
+  const handleCancelScan = () => {
+    void api.cancelScan();
   };
 
   const handleRotate = async (mediaId: number, delta: number) => {
@@ -356,6 +382,7 @@ function PhotoHausWorkspace({
         onUndo={() => void handleUndo()}
         scanning={scanning}
         onScan={() => void handleScan()}
+        onCancelScan={handleCancelScan}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 

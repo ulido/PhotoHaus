@@ -8,7 +8,9 @@ use crate::export::{
     estimate_album_export, export_album, list_removable_drives, ExportEstimate, ExportOptions,
     ExportReport, RemovableDrive,
 };
-use crate::media::scanner::{scan_all_roots, scan_root_into_db, ScanSummary};
+use crate::media::scanner::{
+    scan_all_roots_deep, scan_all_roots_fast, scan_root_into_db, ScanSummary,
+};
 use crate::media::thumbnails::ThumbnailService;
 use crate::picasa::importer::{
     preview_picasa_import_with_progress, run_picasa_import, PicasaImportPreview, PicasaImportReport,
@@ -25,6 +27,9 @@ pub struct AppState {
     pub thumbs: Arc<ThumbnailService>,
     pub app_data_dir: PathBuf,
     pub export_cancel: Arc<AtomicBool>,
+    pub scan_cancel: Arc<AtomicBool>,
+    pub scan_running: Arc<AtomicBool>,
+    pub shutdown: Arc<AtomicBool>,
     pub backup_dirty: Arc<AtomicBool>,
 }
 
@@ -111,10 +116,60 @@ pub fn remove_library_root(state: State<'_, AppState>, root_id: i64) -> AppResul
 
 #[tauri::command]
 pub async fn scan_library(state: State<'_, AppState>) -> AppResult<ScanSummary> {
+    if state
+        .scan_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(ScanSummary::default());
+    }
+    state.scan_cancel.store(false, Ordering::Relaxed);
     let db = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || scan_all_roots(&db))
-        .await
-        .map_err(|e| AppError::InvalidInput(e.to_string()))?
+    let thumbs = Arc::clone(&state.thumbs);
+    let cancel = Arc::clone(&state.scan_cancel);
+    let running = Arc::clone(&state.scan_running);
+
+    let res = tokio::task::spawn_blocking(move || {
+        let out = scan_all_roots_fast(&db, false, Some(&cancel));
+        running.store(false, Ordering::SeqCst);
+        if let Ok((_, ref new_ids)) = out {
+            if !new_ids.is_empty() {
+                thumbs.prioritize(new_ids);
+            }
+        }
+        out.map(|(summary, _)| summary)
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+    res
+}
+
+#[tauri::command]
+pub async fn deep_scan_library(state: State<'_, AppState>) -> AppResult<ScanSummary> {
+    if state
+        .scan_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(ScanSummary::default());
+    }
+    state.scan_cancel.store(false, Ordering::Relaxed);
+    let db = Arc::clone(&state.db);
+    let cancel = Arc::clone(&state.scan_cancel);
+    let running = Arc::clone(&state.scan_running);
+
+    tokio::task::spawn_blocking(move || {
+        let out = scan_all_roots_deep(&db, Some(&cancel));
+        running.store(false, Ordering::SeqCst);
+        out
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn cancel_scan(state: State<'_, AppState>) {
+    state.scan_cancel.store(true, Ordering::Relaxed);
 }
 
 #[tauri::command]

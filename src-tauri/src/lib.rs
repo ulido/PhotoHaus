@@ -9,10 +9,11 @@ pub mod updater;
 use crate::commands::AppState;
 use crate::db::{default_app_data_dir, Database};
 use crate::media::protocol::handle_protocol_request;
+use crate::media::scanner::{scan_all_roots_fast, LibraryUpdatedEvent};
 use crate::media::thumbnails::ThumbnailService;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,15 +28,24 @@ pub fn run() {
 
     let backup_dirty = Arc::new(AtomicBool::new(false));
     let export_cancel = Arc::new(AtomicBool::new(false));
+    let scan_cancel = Arc::new(AtomicBool::new(false));
+    let scan_running = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(AtomicBool::new(false));
 
     // Background periodic backup thread (runs every 5 minutes if edits happened and NAS backup dir is available)
     {
         let db_bg = Arc::clone(&db);
         let dirty_bg = Arc::clone(&backup_dirty);
+        let shutdown_bg = Arc::clone(&shutdown);
         std::thread::Builder::new()
             .name("photohaus-autobackup".into())
             .spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(300));
+                for _ in 0..300 {
+                    if shutdown_bg.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
                 if dirty_bg.swap(false, Ordering::Relaxed) {
                     if let Ok(settings) = db_bg.get_settings() {
                         if settings.backup_enabled {
@@ -49,7 +59,6 @@ pub fn run() {
                             });
                             if let Some(dir) = target {
                                 if db_bg.create_backup(&dir).is_err() {
-                                    // Retry later if NAS was temporarily offline
                                     dirty_bg.store(true, Ordering::Relaxed);
                                 }
                             }
@@ -63,17 +72,108 @@ pub fn run() {
     let db_proto = Arc::clone(&db);
     let thumbs_proto = Arc::clone(&thumbs);
 
+    let db_watch = Arc::clone(&db);
+    let thumbs_watch = Arc::clone(&thumbs);
+    let scan_cancel_watch = Arc::clone(&scan_cancel);
+    let scan_running_watch = Arc::clone(&scan_running);
+    let shutdown_watch = Arc::clone(&shutdown);
+
     let app_state = AppState {
         db: Arc::clone(&db),
         thumbs: Arc::clone(&thumbs),
         app_data_dir,
         export_cancel,
+        scan_cancel: Arc::clone(&scan_cancel),
+        scan_running: Arc::clone(&scan_running),
+        shutdown: Arc::clone(&shutdown),
         backup_dirty: Arc::clone(&backup_dirty),
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
+        .setup(move |app| {
+            // Smart Live Watcher:
+            // 1. After 4s startup grace period: runs ONE fast dir_mtime incremental scan across all roots.
+            // 2. Every 30s thereafter: checks ONLY Pinned folders + top-level/newest folders (~10-25 stats = ~30ms)
+            //    so new iPhone photos & new folders appear automatically without user intervention!
+            let handle = app.handle().clone();
+            std::thread::Builder::new()
+                .name("photohaus-live-watcher".into())
+                .spawn(move || {
+                    for _ in 0..4 {
+                        if shutdown_watch.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+
+                    // Initial fast startup scan (skips unchanged folders!)
+                    if !shutdown_watch.load(Ordering::Relaxed)
+                        && scan_running_watch
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                    {
+                        scan_cancel_watch.store(false, Ordering::Relaxed);
+                        let res = scan_all_roots_fast(&db_watch, false, Some(&scan_cancel_watch));
+                        scan_running_watch.store(false, Ordering::SeqCst);
+                        if let Ok((summary, new_ids)) = res {
+                            if summary.new_files > 0 || summary.updated_files > 0 {
+                                if !new_ids.is_empty() {
+                                    thumbs_watch.prioritize(&new_ids);
+                                }
+                                let _ = handle.emit(
+                                    "library-updated",
+                                    LibraryUpdatedEvent {
+                                        new_files: summary.new_files,
+                                        updated_files: summary.updated_files,
+                                        new_media_ids: new_ids,
+                                    },
+                                );
+                            }
+                        }
+                    }
+
+                    // Tier 1 live hot-folder watcher every 30s
+                    loop {
+                        for _ in 0..30 {
+                            if shutdown_watch.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                        }
+                        if shutdown_watch.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        if scan_running_watch
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_err()
+                        {
+                            continue;
+                        }
+                        scan_cancel_watch.store(false, Ordering::Relaxed);
+                        let res = scan_all_roots_fast(&db_watch, true, Some(&scan_cancel_watch));
+                        scan_running_watch.store(false, Ordering::SeqCst);
+                        if let Ok((summary, new_ids)) = res {
+                            if summary.new_files > 0 || summary.updated_files > 0 {
+                                if !new_ids.is_empty() {
+                                    thumbs_watch.prioritize(&new_ids);
+                                }
+                                let _ = handle.emit(
+                                    "library-updated",
+                                    LibraryUpdatedEvent {
+                                        new_files: summary.new_files,
+                                        updated_files: summary.updated_files,
+                                        new_media_ids: new_ids,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                })
+                .ok();
+            Ok(())
+        })
         .register_asynchronous_uri_scheme_protocol("photohaus", move |_ctx, request, responder| {
             let db_req = Arc::clone(&db_proto);
             let thumbs_req = Arc::clone(&thumbs_proto);
@@ -87,6 +187,8 @@ pub fn run() {
             commands::add_library_root,
             commands::remove_library_root,
             commands::scan_library,
+            commands::deep_scan_library,
+            commands::cancel_scan,
             commands::preview_picasa,
             commands::import_picasa,
             commands::list_albums,
@@ -123,10 +225,23 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("PhotoHaus konnte nicht gestartet werden")
-        .run(|app_handle, event| {
-            if let tauri::RunEvent::Exit = event {
-                // Flush pending backup on clean quit
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::CloseRequested { .. },
+                ..
+            }
+            | tauri::RunEvent::ExitRequested { .. } => {
+                // Immediately cancel any active scan/export so closing the app NEVER hangs!
                 if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.shutdown.store(true, Ordering::SeqCst);
+                    state.scan_cancel.store(true, Ordering::SeqCst);
+                    state.export_cancel.store(true, Ordering::SeqCst);
+                }
+            }
+            tauri::RunEvent::Exit => {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.shutdown.store(true, Ordering::SeqCst);
+                    state.scan_cancel.store(true, Ordering::SeqCst);
                     if state.backup_dirty.swap(false, Ordering::Relaxed) {
                         if let Some(dir) = state.effective_backup_dir() {
                             let _ = state.db.create_backup(&dir);
@@ -134,5 +249,6 @@ pub fn run() {
                     }
                 }
             }
+            _ => {}
         });
 }

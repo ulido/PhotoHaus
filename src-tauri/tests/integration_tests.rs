@@ -629,3 +629,52 @@ fn test_usb_drive_heuristic_and_fast_90k_search() {
         "90k search took too long: {elapsed:?}"
     );
 }
+
+#[test]
+fn test_fast_dir_mtime_scan_live_hot_folders_and_cancel() {
+    use photohaus_lib::media::scanner::scan_all_roots_fast;
+
+    let tmp = TempDir::new().unwrap();
+    let root_dir = tmp.path().join("NAS");
+    let old_dir = root_dir.join("2020_Old");
+    let iphone_dir = root_dir.join("2026_iPhone");
+    make_test_jpeg(&old_dir.join("old1.jpg"), 80, 80, 100, 100, 100);
+    make_test_jpeg(&iphone_dir.join("ip1.jpg"), 80, 80, 120, 120, 120);
+
+    let db = Database::open(tmp.path().join("fast_scan.db")).unwrap();
+    let root = db.add_or_get_root(&root_dir, None).unwrap();
+    scan_root_into_db(&db, root.id, &root_dir).unwrap();
+
+    // Pin the iPhone folder
+    let folders = db.get_folder_tree().unwrap();
+    let iphone = folders.iter().find(|f| f.name == "2026_iPhone").unwrap();
+    db.toggle_folder_pin(iphone.id).unwrap();
+
+    // 1. Re-scanning when nothing changed must skip ALL folders (folders_changed == 0!)
+    let (s0, ids0) = scan_all_roots_fast(&db, false, None).unwrap();
+    assert_eq!(s0.folders_changed, 0);
+    assert_eq!(s0.new_files, 0);
+    assert!(ids0.is_empty());
+
+    // 2. Simulate new iPhone photo landing on NAS (bump mtime by sleeping 1.1s for 1s filesystem granularity)
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    make_test_jpeg(&iphone_dir.join("ip2_new.jpg"), 80, 80, 180, 180, 180);
+
+    // Tier 1 live hot-folder watcher detects it immediately while skipping unchanged 2020_Old!
+    let (s1, ids1) = scan_all_roots_fast(&db, true, None).unwrap();
+    assert_eq!(s1.folders_changed, 1);
+    assert_eq!(s1.new_files, 1);
+    assert_eq!(ids1.len(), 1);
+
+    // 3. Simulate brand-new top-level folder arriving on NAS
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    make_test_jpeg(&root_dir.join("2026_Ostern").join("ostern1.jpg"), 80, 80, 200, 200, 50);
+    let (s2, ids2) = scan_all_roots_fast(&db, true, None).unwrap();
+    assert_eq!(s2.new_files, 1);
+    assert_eq!(ids2.len(), 1);
+
+    // 4. Cancel flag stops scan immediately without hanging
+    let cancel = AtomicBool::new(true);
+    let (s3, _) = scan_all_roots_fast(&db, false, Some(&cancel)).unwrap();
+    assert!(s3.cancelled);
+}

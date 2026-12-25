@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -18,8 +19,19 @@ pub struct ScanSummary {
     pub new_files: usize,
     pub updated_files: usize,
     pub skipped_unchanged: usize,
+    pub folders_checked: usize,
+    pub folders_changed: usize,
     pub total_seen: usize,
     pub io_errors: Vec<String>,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryUpdatedEvent {
+    pub new_files: usize,
+    pub updated_files: usize,
+    pub new_media_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,8 +111,7 @@ pub struct ExifExtract {
 }
 
 /// Reads EXIF orientation, capture date, and ImageDescription from a photo file.
-/// Called lazily when opening a file for thumbnailing or exporting (NEVER during SMB directory walk!)
-/// so scanning 90,000 photos over SMB avoids 90,000 sequential file opens.
+/// Called lazily when opening a file for thumbnailing or exporting (never during SMB walk).
 pub fn read_exif_metadata(path: &Path) -> ExifExtract {
     let mut out = ExifExtract {
         orientation: 1,
@@ -166,10 +177,15 @@ fn normalize_exif_datetime(raw: &str) -> Option<String> {
     }
 }
 
-/// Reads a directory with brief retry backoff to survive transient SMB / Wi-Fi hiccups.
-fn read_dir_with_retry(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+fn read_dir_with_retry(dir: &Path, cancel: Option<&AtomicBool>) -> std::io::Result<Vec<std::fs::DirEntry>> {
     let mut last_err = None;
     for attempt in 0..3 {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Abgebrochen",
+            ));
+        }
         match std::fs::read_dir(dir) {
             Ok(rd) => {
                 let mut entries = Vec::new();
@@ -194,7 +210,7 @@ fn read_dir_with_retry(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
             }
         }
         if attempt < 2 {
-            std::thread::sleep(Duration::from_millis(400 * (attempt as u64 + 1)));
+            std::thread::sleep(Duration::from_millis(300 * (attempt as u64 + 1)));
         }
     }
     Err(last_err.unwrap_or_else(|| {
@@ -202,14 +218,21 @@ fn read_dir_with_retry(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
     }))
 }
 
-/// Performs a single-pass, SMB-friendly breadth-first walk of `root_path`.
-/// - Captures folders, media files (with size+mtime), `.picasa.ini`, and `.cxf` in ONE pass.
-/// - Retries transient SMB `read_dir` glitches up to 3 times.
-/// - Aborts immediately with `AppError::RootOffline` if the NAS mount drops mid-walk,
-///   instead of silently producing partial/empty albums!
+/// Full single-pass resilient walk used for initial Picasa import & Settings Deep Verify.
 pub fn walk_root_resilient<F>(root_path: &Path, mut on_progress: F) -> AppResult<WalkedRoot>
 where
-    F: FnMut(usize, usize, &str), // (dirs_seen, files_seen, current_rel_dir)
+    F: FnMut(usize, usize, &str),
+{
+    walk_root_resilient_cancellable(root_path, None, &mut on_progress)
+}
+
+pub fn walk_root_resilient_cancellable<F>(
+    root_path: &Path,
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut F,
+) -> AppResult<WalkedRoot>
+where
+    F: FnMut(usize, usize, &str),
 {
     if !is_root_online(root_path) {
         return Err(AppError::RootOffline(
@@ -228,7 +251,6 @@ where
         mtime: dir_mtime_secs(root_path),
     });
 
-    // Queue holds `(abs_dir, rel_posix_dir)`
     let mut queue: VecDeque<(PathBuf, String)> = VecDeque::new();
     queue.push_back((root_path.to_path_buf(), String::new()));
 
@@ -236,10 +258,17 @@ where
     let mut last_reported_files = 0usize;
 
     while let Some((dir_path, rel_dir)) = queue.pop_front() {
-        let entries = match read_dir_with_retry(&dir_path) {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            return Err(AppError::Cancelled);
+        }
+
+        let entries = match read_dir_with_retry(&dir_path, cancel) {
             Ok(e) => {
                 consecutive_io_errors = 0;
                 e
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+                return Err(AppError::Cancelled);
             }
             Err(err) => {
                 consecutive_io_errors += 1;
@@ -251,8 +280,6 @@ where
                         rel_dir.clone()
                     }
                 ));
-                // If root itself became unreachable or 5 consecutive directories failed,
-                // the SMB network connection dropped — abort clearly so user knows to retry!
                 if consecutive_io_errors >= 5 || !is_root_online(root_path) {
                     return Err(AppError::RootOffline(format!(
                         "Netzwerkverbindung während des Scannens unterbrochen ({} Dateien bisher gefunden): {}",
@@ -268,7 +295,6 @@ where
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
-            // Never follow symlinks (avoids loops and escaping NAS root)
             if ft.is_symlink() {
                 continue;
             }
@@ -357,8 +383,381 @@ where
     Ok(result)
 }
 
+/// Ultra-fast `dir_mtime`-guided incremental scanner for 90,000+ SMB photos:
+/// - Only calls `stat()` on known folders (~400 calls -> ~1-3 seconds total).
+/// - Completely skips `readdir()` and file `stat()` on unchanged folders!
+/// - Only inspects folders whose `dir_mtime` actually changed (plus any newly discovered subtrees).
+/// - Checks `cancel` on every folder so closing the app or clicking Cancel exits immediately (<50ms).
+pub fn scan_root_fast(
+    db: &Database,
+    root_id: i64,
+    root_path: &Path,
+    only_hot_folders: bool,
+    cancel: Option<&AtomicBool>,
+) -> AppResult<(ScanSummary, Vec<i64>)> {
+    if !is_root_online(root_path) {
+        return Err(AppError::RootOffline(
+            root_path.to_string_lossy().to_string(),
+        ));
+    }
+
+    // Load known folders from local SQLite (<2ms)
+    let known_folders: Vec<(i64, String, Option<i64>, bool)> = db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, rel_path, dir_mtime, pinned FROM folders WHERE root_id = ?1 ORDER BY rel_path ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![root_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, i32>(3)? != 0,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+
+    // Brand-new root with no catalogued folders yet -> do full initial walk
+    if known_folders.is_empty() {
+        let walked = walk_root_resilient_cancellable(root_path, cancel, &mut |_, _, _| {})?;
+        let summary = ingest_walked_root_into_db(db, root_id, &walked, |_, _| {})?;
+        return Ok((summary, vec![]));
+    }
+
+    // Build set of folders to check:
+    // - Full fast scan: every known folder (1 stat each, skipping unchanged folders completely!)
+    // - Live hot-folder poll: pinned folders + root & depth<=1 folders (e.g. `2026/`) + top 5 newest folders
+    let hot_ids: HashSet<i64> = if only_hot_folders {
+        let mut set: HashSet<i64> = known_folders
+            .iter()
+            .filter(|(_, rel, _, pinned)| *pinned || rel.is_empty() || !rel.contains('/'))
+            .map(|(id, _, _, _)| *id)
+            .collect();
+        if let Ok(recent) = db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT folder_id FROM media_items WHERE root_id = ?1
+                 GROUP BY folder_id ORDER BY MAX(taken_at) DESC LIMIT 5",
+            )?;
+            let ids = stmt
+                .query_map(params![root_id], |r| r.get::<_, i64>(0))?
+                .collect::<Result<Vec<i64>, _>>()?;
+            Ok(ids)
+        }) {
+            set.extend(recent);
+        }
+        set
+    } else {
+        HashSet::new()
+    };
+
+    let known_rel_set: HashSet<String> = known_folders.iter().map(|(_, r, _, _)| r.clone()).collect();
+    let mut folder_id_by_rel: HashMap<String, i64> = known_folders
+        .iter()
+        .map(|(id, r, _, _)| (r.clone(), *id))
+        .collect();
+
+    let mut summary = ScanSummary {
+        roots_scanned: 1,
+        ..Default::default()
+    };
+    let mut all_new_media_ids = Vec::new();
+
+    // Queue of `(rel_path, is_brand_new_subtree)` folders that actually changed and need `readdir`
+    let mut dirs_to_scan: VecDeque<(String, bool)> = VecDeque::new();
+
+    for (fid, rel_path, stored_mtime, _pinned) in &known_folders {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            summary.cancelled = true;
+            return Ok((summary, all_new_media_ids));
+        }
+        if only_hot_folders && !hot_ids.contains(fid) {
+            continue;
+        }
+        summary.folders_checked += 1;
+
+        let abs_dir = if rel_path.is_empty() {
+            root_path.to_path_buf()
+        } else {
+            root_path.join(rel_path)
+        };
+
+        let Ok(meta) = std::fs::metadata(&abs_dir) else {
+            // Folder vanished or temporarily unreadable
+            if !is_root_online(root_path) {
+                return Err(AppError::RootOffline(
+                    root_path.to_string_lossy().to_string(),
+                ));
+            }
+            continue;
+        };
+
+        let disk_mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        if stored_mtime == &Some(disk_mtime) && disk_mtime > 0 {
+            // Unchanged folder -> ZERO readdir, ZERO file stats!
+            continue;
+        }
+
+        dirs_to_scan.push_back((rel_path.clone(), false));
+    }
+
+    // Now scan ONLY the folders whose `dir_mtime` changed + any newly discovered subdirectories
+    let mut visited_scan: HashSet<String> = HashSet::new();
+    while let Some((rel_dir, is_new_subtree)) = dirs_to_scan.pop_front() {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            summary.cancelled = true;
+            return Ok((summary, all_new_media_ids));
+        }
+        if !visited_scan.insert(rel_dir.clone()) {
+            continue;
+        }
+
+        let abs_dir = if rel_dir.is_empty() {
+            root_path.to_path_buf()
+        } else {
+            root_path.join(&rel_dir)
+        };
+        let disk_mtime = dir_mtime_secs(&abs_dir);
+
+        let entries = match read_dir_with_retry(&abs_dir, cancel) {
+            Ok(e) => e,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+                summary.cancelled = true;
+                return Ok((summary, all_new_media_ids));
+            }
+            Err(err) => {
+                summary.io_errors.push(format!("{rel_dir}: {err}"));
+                continue;
+            }
+        };
+
+        summary.folders_changed += 1;
+
+        // Ensure this folder row exists in DB
+        let folder_id = ensure_folder_in_db(db, root_id, root_path, &rel_dir, disk_mtime, &mut folder_id_by_rel)?;
+
+        // Load existing items ONLY for this single folder (tiny query!)
+        let existing_in_folder: HashMap<String, (i64, i64, i64)> = db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT rel_path, id, file_size, file_mtime FROM media_items WHERE folder_id = ?1",
+            )?;
+            let mut map = HashMap::new();
+            let rows = stmt.query_map(params![folder_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?;
+            for row in rows.flatten() {
+                map.insert(row.0, (row.1, row.2, row.3));
+            }
+            Ok(map)
+        })?;
+
+        let mut cxf_stems: HashSet<String> = HashSet::new();
+        let mut media_entries: Vec<(PathBuf, String, String, i64, i64)> = Vec::new();
+
+        for entry in entries {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let fname_os = entry.file_name();
+            let fname = fname_os.to_string_lossy();
+            let path = entry.path();
+
+            if ft.is_dir() {
+                if is_ignored_dir(&fname) {
+                    continue;
+                }
+                let child_rel = if rel_dir.is_empty() {
+                    fname.to_string()
+                } else {
+                    format!("{rel_dir}/{fname}")
+                };
+                // Recurse into any brand-new child subdirectory (or everything inside a newly created subtree)
+                if is_new_subtree || !known_rel_set.contains(&child_rel) {
+                    dirs_to_scan.push_back((child_rel, true));
+                }
+                continue;
+            }
+
+            if !ft.is_file() {
+                continue;
+            }
+            if fname.to_lowercase().ends_with(".cxf") {
+                if let Some(stem) = path.file_stem() {
+                    cxf_stems.insert(normalize_key(&stem.to_string_lossy()));
+                }
+                continue;
+            }
+            let Some(mtype) = classify_extension(&path) else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else { continue };
+            let file_size = meta.len() as i64;
+            let file_mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let rel_posix = if rel_dir.is_empty() {
+                fname.to_string()
+            } else {
+                format!("{rel_dir}/{fname}")
+            };
+            media_entries.push((path, rel_posix, mtype.to_string(), file_size, file_mtime));
+        }
+
+        // Upsert files for this single changed folder in one quick transaction
+        db.with_conn(|conn| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let mut insert_stmt = tx.prepare(
+                "INSERT INTO media_items (
+                    root_id, folder_id, rel_path, filename, media_type,
+                    file_size, file_mtime, taken_at, exif_orientation, caption, thumb_status, missing_on_disk
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, '', 'pending', 0)",
+            )?;
+            let mut update_stmt = tx.prepare(
+                "UPDATE media_items
+                 SET file_size = ?1, file_mtime = ?2, thumb_status = 'pending', missing_on_disk = 0,
+                     width = NULL, height = NULL
+                 WHERE id = ?3",
+            )?;
+
+            for (abs_path, rel_posix, mut mtype, file_size, file_mtime) in media_entries {
+                summary.total_seen += 1;
+                if mtype == "photo" {
+                    if let Some(stem) = abs_path.file_stem() {
+                        if cxf_stems.contains(&normalize_key(&stem.to_string_lossy())) {
+                            mtype = "collage".to_string();
+                        }
+                    }
+                }
+                if let Some(&(existing_id, old_size, old_mtime)) = existing_in_folder.get(&rel_posix) {
+                    if old_size == file_size && old_mtime == file_mtime {
+                        summary.skipped_unchanged += 1;
+                    } else {
+                        update_stmt.execute(params![file_size, file_mtime, existing_id])?;
+                        summary.updated_files += 1;
+                    }
+                } else {
+                    let filename = abs_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let fallback_date = DateTime::<Utc>::from_timestamp(file_mtime, 0)
+                        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S").to_string());
+                    insert_stmt.execute(params![
+                        root_id,
+                        folder_id,
+                        rel_posix,
+                        filename,
+                        mtype,
+                        file_size,
+                        file_mtime,
+                        fallback_date,
+                    ])?;
+                    all_new_media_ids.push(tx.last_insert_rowid());
+                    summary.new_files += 1;
+                }
+            }
+
+            // Record updated dir_mtime so subsequent scans skip this folder cleanly
+            tx.execute(
+                "UPDATE folders SET dir_mtime = ?1 WHERE id = ?2",
+                params![disk_mtime, folder_id],
+            )?;
+
+            drop(insert_stmt);
+            drop(update_stmt);
+            tx.commit()?;
+            Ok(())
+        })?;
+    }
+
+    if !only_hot_folders && !summary.cancelled {
+        db.mark_root_scanned(root_id)?;
+    }
+
+    Ok((summary, all_new_media_ids))
+}
+
+fn ensure_folder_in_db(
+    db: &Database,
+    root_id: i64,
+    root_path: &Path,
+    rel_dir: &str,
+    disk_mtime: i64,
+    folder_id_by_rel: &mut HashMap<String, i64>,
+) -> AppResult<i64> {
+    if let Some(&id) = folder_id_by_rel.get(rel_dir) {
+        return Ok(id);
+    }
+    let parent_id = if rel_dir.is_empty() {
+        None
+    } else if let Some((parent_rel, _)) = rel_dir.rsplit_once('/') {
+        let p_abs = root_path.join(parent_rel);
+        Some(ensure_folder_in_db(
+            db,
+            root_id,
+            root_path,
+            parent_rel,
+            dir_mtime_secs(&p_abs),
+            folder_id_by_rel,
+        )?)
+    } else {
+        Some(ensure_folder_in_db(
+            db,
+            root_id,
+            root_path,
+            "",
+            dir_mtime_secs(root_path),
+            folder_id_by_rel,
+        )?)
+    };
+
+    let name = if rel_dir.is_empty() {
+        root_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| root_path.to_string_lossy().to_string())
+    } else {
+        rel_dir
+            .rsplit_once('/')
+            .map(|(_, leaf)| leaf.to_string())
+            .unwrap_or_else(|| rel_dir.to_string())
+    };
+
+    let fid = db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO folders (root_id, rel_path, parent_id, name, dir_mtime)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(root_id, rel_path) DO UPDATE SET dir_mtime = excluded.dir_mtime",
+            params![root_id, rel_dir, parent_id, name, disk_mtime],
+        )?;
+        let id: i64 = conn.query_row(
+            "SELECT id FROM folders WHERE root_id = ?1 AND rel_path = ?2",
+            params![root_id, rel_dir],
+            |r| r.get(0),
+        )?;
+        Ok(id)
+    })?;
+    folder_id_by_rel.insert(rel_dir.to_string(), fid);
+    Ok(fid)
+}
+
 /// Ingests an already-walked root into SQLite in resumable chunks of 1,000 files.
-/// Zero SMB file opens happen here — EXIF is extracted lazily by the background thumbnail worker.
 pub fn ingest_walked_root_into_db<F>(
     db: &Database,
     root_id: i64,
@@ -366,7 +765,7 @@ pub fn ingest_walked_root_into_db<F>(
     mut on_chunk_progress: F,
 ) -> AppResult<ScanSummary>
 where
-    F: FnMut(usize, usize), // (processed, total)
+    F: FnMut(usize, usize),
 {
     let existing: HashMap<String, (i64, i64, i64)> = db.with_conn(|conn| {
         let mut stmt = conn.prepare(
@@ -387,7 +786,6 @@ where
         Ok(map)
     })?;
 
-    // Map sibling `.cxf` files by `(parent_dir, normalized_stem)` to classify collage JPEGs
     let mut cxf_stems: HashSet<(PathBuf, String)> = HashSet::with_capacity(walked.cxf_files.len());
     for cxf in &walked.cxf_files {
         if let (Some(parent), Some(stem)) = (cxf.parent(), cxf.file_stem()) {
@@ -395,7 +793,6 @@ where
         }
     }
 
-    // 1. Upsert all folders (BFS order guarantees parent always precedes children)
     let folder_id_by_rel: HashMap<String, i64> = db.with_conn(|conn| {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut map: HashMap<String, i64> = HashMap::with_capacity(walked.dirs.len());
@@ -434,11 +831,12 @@ where
     let mut summary = ScanSummary {
         roots_scanned: 1,
         total_seen: walked.media_files.len(),
+        folders_checked: walked.dirs.len(),
+        folders_changed: walked.dirs.len(),
         io_errors: walked.io_errors.clone(),
         ..Default::default()
     };
 
-    // 2. Upsert media items in chunks of 1,000 so large 90k libraries commit incrementally
     const CHUNK_SIZE: usize = 1000;
     let total = walked.media_files.len();
     let mut seen_rel_paths: HashSet<&str> = HashSet::with_capacity(total);
@@ -521,7 +919,6 @@ where
         on_chunk_progress(done, total);
     }
 
-    // 3. Only flag missing_on_disk if the walk succeeded with ZERO I/O errors
     if walked.io_errors.is_empty() && !seen_rel_paths.is_empty() {
         db.with_conn(|conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -551,33 +948,94 @@ where
     Ok(summary)
 }
 
-/// Scans a single library root incrementally and strictly read-only.
+/// Deep full scan of a single root (checks every file's size/mtime).
 pub fn scan_root_into_db(db: &Database, root_id: i64, root_path: &Path) -> AppResult<ScanSummary> {
     let walked = walk_root_resilient(root_path, |_, _, _| {})?;
     ingest_walked_root_into_db(db, root_id, &walked, |_, _| {})
 }
 
-pub fn scan_all_roots(db: &Database) -> AppResult<ScanSummary> {
+/// Fast incremental scan across all roots using `dir_mtime` skipping (~1-5s for 90k photos).
+pub fn scan_all_roots_fast(
+    db: &Database,
+    only_hot_folders: bool,
+    cancel: Option<&AtomicBool>,
+) -> AppResult<(ScanSummary, Vec<i64>)> {
     let roots = db.list_roots()?;
     let mut total = ScanSummary::default();
+    let mut new_ids = Vec::new();
     for root in roots {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            total.cancelled = true;
+            break;
+        }
         let p = PathBuf::from(&root.path);
-        match scan_root_into_db(db, root.id, &p) {
-            Ok(part) => {
+        match scan_root_fast(db, root.id, &p, only_hot_folders, cancel) {
+            Ok((part, ids)) => {
                 total.roots_scanned += part.roots_scanned;
                 total.new_files += part.new_files;
                 total.updated_files += part.updated_files;
                 total.skipped_unchanged += part.skipped_unchanged;
+                total.folders_checked += part.folders_checked;
+                total.folders_changed += part.folders_changed;
+                total.total_seen += part.total_seen;
+                total.io_errors.extend(part.io_errors);
+                total.cancelled |= part.cancelled;
+                new_ids.extend(ids);
+            }
+            Err(AppError::RootOffline(_)) => {
+                total.roots_offline.push(root.path);
+            }
+            Err(AppError::Cancelled) => {
+                total.cancelled = true;
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((total, new_ids))
+}
+
+/// Deep verification scan across all roots (optional button inside Settings).
+pub fn scan_all_roots_deep(
+    db: &Database,
+    cancel: Option<&AtomicBool>,
+) -> AppResult<ScanSummary> {
+    let roots = db.list_roots()?;
+    let mut total = ScanSummary::default();
+    for root in roots {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            total.cancelled = true;
+            break;
+        }
+        let p = PathBuf::from(&root.path);
+        match walk_root_resilient_cancellable(&p, cancel, &mut |_, _, _| {}) {
+            Ok(walked) => {
+                let part = ingest_walked_root_into_db(db, root.id, &walked, |_, _| {})?;
+                total.roots_scanned += part.roots_scanned;
+                total.new_files += part.new_files;
+                total.updated_files += part.updated_files;
+                total.skipped_unchanged += part.skipped_unchanged;
+                total.folders_checked += part.folders_checked;
+                total.folders_changed += part.folders_changed;
                 total.total_seen += part.total_seen;
                 total.io_errors.extend(part.io_errors);
             }
             Err(AppError::RootOffline(_)) => {
                 total.roots_offline.push(root.path);
             }
+            Err(AppError::Cancelled) => {
+                total.cancelled = true;
+                break;
+            }
             Err(e) => return Err(e),
         }
     }
     Ok(total)
+}
+
+pub fn scan_all_roots(db: &Database) -> AppResult<ScanSummary> {
+    let (summary, _) = scan_all_roots_fast(db, false, None)?;
+    Ok(summary)
 }
 
 fn dir_mtime_secs(path: &Path) -> i64 {

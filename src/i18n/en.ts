@@ -153,4 +153,9 @@ export const en: Translations = {
   sortOldestPhotos: "Oldest first ↑",
   statusFolderPinned: (name: string) => `Pinned folder "${name}" to top.`,
   statusFolderUnpinned: (name: string) => `Unpinned folder "${name}".`,
+  cancelScan: "Stop Scan",
+  statusScanCancelled: "Scan stopped.",
+  statusLiveNewFiles: (n: number) =>
+    n === 1 ? "1 new photo found automatically." : `${n} new photos found automatically.`,
+  settingsDeepScan: "Deep Verify",
 };
