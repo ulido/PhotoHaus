@@ -10,7 +10,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "tauri": "tauri",
-    "dev:fixture": "python3 scripts/create-dev-library.py"
+    "dev:fixture": "python3 scripts/create-dev-library.py",
+    "release": "bash scripts/release.sh"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
