@@ -1,0 +1,114 @@
+name: Build & Release PhotoHaus (macOS Universal)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_notes_de:
+        description: "Release notes (German)"
+        required: false
+        default: "Fehlerbehebungen und Verbesserungen."
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-universal:
+    runs-on: macos-14
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      PHOTOHAUS_UPDATE_PUBKEY: ${{ secrets.PHOTOHAUS_UPDATE_PUBKEY }}
+
+    steps:
+      - name: Checkout private repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust (Universal: arm64 + x86_64 for 2016 Intel MBP)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run frontend typecheck & unit tests
+        run: npm run typecheck && npm test
+
+      - name: Run Rust test suite
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Prepare bundled ffmpeg/ffprobe sidecars (optional)
+        run: bash scripts/fetch-ffmpeg-sidecars.sh
+
+      - name: Build Universal macOS app (macOS 12 Monterey+ compatible)
+        run: |
+          if [ -f src-tauri/binaries/ffmpeg-universal-apple-darwin ] || [ -f src-tauri/binaries/ffmpeg-x86_64-apple-darwin ]; then
+            npx tauri build --target universal-apple-darwin --config src-tauri/tauri.release.conf.json
+          else
+            npx tauri build --target universal-apple-darwin
+          fi
+
+      - name: Package & sign NAS update archive (.app.tar.gz + latest.json)
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
+            VERSION="$(node -p "require('./package.json').version")"
+          fi
+          OUT_DIR="release-artifacts"
+          mkdir -p "$OUT_DIR"
+
+          APP_DIR="src-tauri/target/universal-apple-darwin/release/bundle/macos"
+          DMG_DIR="src-tauri/target/universal-apple-darwin/release/bundle/dmg"
+          ARCHIVE_NAME="PhotoHaus_${VERSION}_universal.app.tar.gz"
+
+          tar -czf "${OUT_DIR}/${ARCHIVE_NAME}" -C "${APP_DIR}" PhotoHaus.app
+          cp "${DMG_DIR}"/*.dmg "${OUT_DIR}/" || true
+
+          SIG_FILE=""
+          if [ -n "${MINISIGN_SECRET_KEY:-}" ]; then
+            brew install minisign
+            printf '%s\n' "$MINISIGN_SECRET_KEY" > /tmp/minisign.key
+            printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s /tmp/minisign.key -m "${OUT_DIR}/${ARCHIVE_NAME}" -x "${OUT_DIR}/${ARCHIVE_NAME}.sig"
+            rm -f /tmp/minisign.key
+            SIG_FILE="${ARCHIVE_NAME}.sig"
+          fi
+
+          NOTES_DE="${{ github.event.inputs.release_notes_de }}"
+          NOTES_DE="${NOTES_DE:-Fehlerbehebungen und Verbesserungen.}"
+          PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          python3 - "$VERSION" "$ARCHIVE_NAME" "$SIG_FILE" "$NOTES_DE" "$PUB_DATE" "${OUT_DIR}/latest.json" <<'PY'
+          import json, sys
+          version, archive, sig_file, notes_de, pub_date, out_path = sys.argv[1:]
+          manifest = {
+              "version": version,
+              "notesDe": notes_de,
+              "notesEn": "Bug fixes and improvements.",
+              "pubDate": pub_date,
+              "archiveFilename": archive,
+          }
+          if sig_file:
+              manifest["signatureFilename"] = sig_file
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2, ensure_ascii=False)
+          PY
+
+      - name: Upload artifacts to Private GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
+          draft: false
+          prerelease: false

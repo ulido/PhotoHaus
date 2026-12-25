@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+dist/
+.vite/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/binaries/
+
+# Local test & dev photo libraries (keep private family photos out of git!)
+testdata/
+dev-library/
+nas-sample/
+*.db
+*.db-wal
+*.db-shm
+
+# Signing keys (NEVER commit private keys!)
+*.key
+*.minisign.key
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

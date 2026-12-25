@@ -1,0 +1,664 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Download,
+  Edit3,
+  FolderOpen,
+  HardDriveUpload,
+  Import,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
+import { api, pickDirectory } from "./api";
+import { PhotoGrid } from "./components/Grid/PhotoGrid";
+import { Sidebar } from "./components/Layout/Sidebar";
+import { TopBar } from "./components/Layout/TopBar";
+import { Lightbox } from "./components/Lightbox/Lightbox";
+import {
+  AddToAlbumModal,
+  AlbumFormModal,
+  ConfirmDeleteAlbumModal,
+} from "./components/Wizards/AlbumDialogs";
+import { ExportAlbumModal } from "./components/Wizards/ExportAlbumModal";
+import { PicasaImportWizard } from "./components/Wizards/PicasaImportWizard";
+import { SettingsModal } from "./components/Wizards/SettingsModal";
+import { I18nProvider, useI18n } from "./i18n";
+import type {
+  ActiveView,
+  AlbumSummary,
+  AppSettings,
+  FolderNode,
+  LibraryStatus,
+  MediaFilter,
+  MediaItem,
+  UndoState,
+  UpdateCheckResult,
+} from "./types";
+
+const DEFAULT_SETTINGS: AppSettings = {
+  language: "de",
+  theme: "light",
+  thumbSize: 200,
+  albumSort: "date_desc",
+  backupEnabled: true,
+  backupDir: null,
+  updateDir: null,
+  lastBackupAt: null,
+  slideshowIntervalSec: 4,
+};
+
+function PhotoHausWorkspace({
+  settings,
+  onSettingsChanged,
+}: {
+  settings: AppSettings;
+  onSettingsChanged: (s: AppSettings) => Promise<void>;
+}) {
+  const { lang, t } = useI18n();
+
+  const [status, setStatus] = useState<LibraryStatus | null>(null);
+  const [albums, setAlbums] = useState<AlbumSummary[]>([]);
+  const [folders, setFolders] = useState<FolderNode[]>([]);
+  const [activeView, setActiveView] = useState<ActiveView>({ kind: "all" });
+  const [searchQuery, setSearchQuery] = useState("");
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
+  const [items, setItems] = useState<MediaItem[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [lastSelectedId, setLastSelectedId] = useState<number | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [undoState, setUndoState] = useState<UndoState>({
+    canUndo: false,
+    labelDe: null,
+    labelEn: null,
+    count: 0,
+  });
+
+  const [scanning, setScanning] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+
+  // Modals
+  const [picasaOpen, setPicasaOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportAlbum, setExportAlbum] = useState<AlbumSummary | null>(null);
+  const [albumFormOpen, setAlbumFormOpen] = useState(false);
+  const [editingAlbum, setEditingAlbum] = useState<AlbumSummary | null>(null);
+  const [deleteAlbumTarget, setDeleteAlbumTarget] = useState<AlbumSummary | null>(
+    null
+  );
+  const [addToAlbumMediaIds, setAddToAlbumMediaIds] = useState<number[] | null>(
+    null
+  );
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(id);
+  }, [toast]);
+
+  const refreshSidebarAndStatus = useCallback(async () => {
+    const [st, albs, flds, undo] = await Promise.all([
+      api.getLibraryStatus(),
+      api.listAlbums(settings.albumSort),
+      api.getFolderTree(),
+      api.getUndoState(),
+    ]);
+    setStatus(st);
+    setAlbums(albs);
+    setFolders(flds);
+    setUndoState(undo);
+  }, [settings.albumSort]);
+
+  const loadCurrentItems = useCallback(async () => {
+    const filterParam = mediaFilter === "all" ? null : mediaFilter;
+    let loaded: MediaItem[] = [];
+    if (searchQuery.trim().length > 0) {
+      loaded = await api.searchMedia(searchQuery, filterParam);
+    } else {
+      switch (activeView.kind) {
+        case "all":
+          loaded = await api.listMediaByType(filterParam);
+          break;
+        case "collages":
+          loaded = await api.listMediaByType("collage");
+          break;
+        case "album": {
+          const allAlbumItems = await api.getAlbumItems(activeView.albumId);
+          loaded = filterParam
+            ? allAlbumItems.filter((i) => i.mediaType === filterParam)
+            : allAlbumItems;
+          break;
+        }
+        case "folder":
+          loaded = await api.getFolderItems(activeView.folderId, filterParam);
+          break;
+        case "search":
+          loaded = await api.searchMedia(activeView.query, filterParam);
+          break;
+      }
+    }
+    setItems(loaded);
+  }, [activeView, mediaFilter, searchQuery]);
+
+  // Initial load + non-blocking NAS update check
+  useEffect(() => {
+    void refreshSidebarAndStatus();
+    void api
+      .checkForUpdate()
+      .then((res) => {
+        if (res.updateAvailable) setUpdateInfo(res);
+      })
+      .catch(() => {});
+  }, [refreshSidebarAndStatus]);
+
+  useEffect(() => {
+    void loadCurrentItems();
+    setSelectedIds(new Set());
+  }, [loadCurrentItems]);
+
+  const currentAlbum = useMemo(() => {
+    if (activeView.kind !== "album") return null;
+    return albums.find((a) => a.id === activeView.albumId) ?? null;
+  }, [activeView, albums]);
+
+  const currentFolder = useMemo(() => {
+    if (activeView.kind !== "folder") return null;
+    return folders.find((f) => f.id === activeView.folderId) ?? null;
+  }, [activeView, folders]);
+
+  const canReorderHere =
+    activeView.kind === "album" &&
+    mediaFilter === "all" &&
+    searchQuery.trim().length === 0;
+
+  const handleReorder = async (orderedIds: number[]) => {
+    if (activeView.kind !== "album") return;
+    // Optimistic immediate UI update
+    const byId = new Map(items.map((i) => [i.id, i]));
+    const nextItems = orderedIds
+      .map((id) => byId.get(id))
+      .filter((i): i is MediaItem => Boolean(i));
+    setItems(nextItems);
+
+    await api.reorderAlbumItems(activeView.albumId, orderedIds);
+    await refreshSidebarAndStatus();
+  };
+
+  const handleToggleSelect = (id: number, _multi: boolean, range: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (range && lastSelectedId != null) {
+        const a = items.findIndex((i) => i.id === lastSelectedId);
+        const b = items.findIndex((i) => i.id === id);
+        if (a >= 0 && b >= 0) {
+          const [start, end] = a < b ? [a, b] : [b, a];
+          for (let i = start; i <= end; i++) {
+            next.add(items[i].id);
+          }
+          return next;
+        }
+      }
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setLastSelectedId(id);
+  };
+
+  const handleUndo = async () => {
+    if (!undoState.canUndo) return;
+    const res = await api.undoLastAction();
+    if (res.undone) {
+      const label = lang === "en" ? res.labelEn : res.labelDe;
+      notify(t.statusUndone(label ?? ""));
+      await Promise.all([refreshSidebarAndStatus(), loadCurrentItems()]);
+    }
+  };
+
+  const handleScan = async () => {
+    setScanning(true);
+    try {
+      const summary = await api.scanLibrary();
+      await Promise.all([refreshSidebarAndStatus(), loadCurrentItems()]);
+      notify(t.statusScanComplete(summary.newFiles));
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleRotate = async (mediaId: number, delta: number) => {
+    const newRot = await api.rotateMedia(mediaId, delta);
+    setItems((prev) =>
+      prev.map((it) =>
+        it.id === mediaId ? { ...it, userRotation: newRot } : it
+      )
+    );
+    await refreshSidebarAndStatus();
+  };
+
+  const handleRotateSelected = async () => {
+    const ids = Array.from(selectedIds);
+    for (const id of ids) {
+      await handleRotate(id, 90);
+    }
+  };
+
+  const handleSaveCaption = async (mediaId: number, caption: string) => {
+    await api.updateCaption(mediaId, caption);
+    setItems((prev) =>
+      prev.map((it) => (it.id === mediaId ? { ...it, caption } : it))
+    );
+    await refreshSidebarAndStatus();
+  };
+
+  const handleRemoveSelectedFromAlbum = async () => {
+    if (activeView.kind !== "album" || selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    const removed = await api.removeItemsFromAlbum(activeView.albumId, ids);
+    setSelectedIds(new Set());
+    await Promise.all([refreshSidebarAndStatus(), loadCurrentItems()]);
+    notify(t.statusRemovedFromAlbum(removed));
+  };
+
+  const handleQuickAddDirectFolder = async () => {
+    const dir = await pickDirectory(t.welcomeAddFolder);
+    if (!dir) return;
+    setScanning(true);
+    try {
+      await api.addLibraryRoot(dir);
+      await Promise.all([refreshSidebarAndStatus(), loadCurrentItems()]);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const showWelcome =
+    status != null && status.roots.length === 0 && albums.length === 0;
+
+  const viewTitle = (() => {
+    if (searchQuery.trim()) return `„${searchQuery.trim()}“`;
+    if (currentAlbum) return currentAlbum.name;
+    if (currentFolder) return currentFolder.name;
+    if (activeView.kind === "collages") return t.collagesView;
+    return t.allPhotos;
+  })();
+
+  return (
+    <div className="h-full flex flex-col bg-canvas text-ink">
+      <TopBar
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        mediaFilter={mediaFilter}
+        onMediaFilterChange={setMediaFilter}
+        undoState={undoState}
+        onUndo={() => void handleUndo()}
+        scanning={scanning}
+        onScan={() => void handleScan()}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      {/* Offline NAS friendly banner */}
+      {status?.anyOffline && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 bg-warn text-warn-ink px-5 py-2.5 border-b border-amber-300 text-sm shrink-0"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <div>
+              <strong className="mr-2">{t.offlineBannerTitle}</strong>
+              <span>{t.offlineBannerBody}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshSidebarAndStatus()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white/80 hover:bg-white px-3 py-1.5 font-semibold text-amber-900 min-h-[36px]"
+          >
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            <span>{t.checkAgain}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Signed NAS Update Available Banner */}
+      {updateInfo?.updateAvailable && updateInfo.latestVersion && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 bg-accent-soft text-accent px-5 py-2.5 border-b border-blue-200 text-sm shrink-0"
+        >
+          <span className="font-semibold">
+            {t.updateAvailableTitle(updateInfo.latestVersion)}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void api.applyNasUpdate()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-accent hover:bg-accent-hover px-3.5 py-1.5 font-semibold text-white min-h-[36px]"
+            >
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>{t.updateNow}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setUpdateInfo(null)}
+              className="rounded-lg px-3 py-1.5 font-medium hover:bg-white/60 min-h-[36px]"
+            >
+              {t.later}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="flex-1 flex min-h-0">
+        {!showWelcome && (
+          <Sidebar
+            albums={albums}
+            folders={folders}
+            stats={status?.stats ?? null}
+            activeView={activeView}
+            albumSort={settings.albumSort}
+            onToggleAlbumSort={() => {
+              const nextSort =
+                settings.albumSort === "date_desc" ? "name_asc" : "date_desc";
+              void onSettingsChanged({ ...settings, albumSort: nextSort });
+            }}
+            onSelectView={(v) => {
+              setSearchQuery("");
+              setActiveView(v);
+            }}
+            onCreateAlbum={() => {
+              setEditingAlbum(null);
+              setAlbumFormOpen(true);
+            }}
+          />
+        )}
+
+        <main className="flex-1 flex flex-col min-w-0 min-h-0">
+          {showWelcome ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+              <h1 className="text-3xl font-bold text-ink mb-2">
+                {t.welcomeTitle}
+              </h1>
+              <p className="text-lg text-muted max-w-xl mb-8">
+                {t.welcomeSubtitle}
+              </p>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 max-w-3xl w-full">
+                <button
+                  type="button"
+                  onClick={() => setPicasaOpen(true)}
+                  className="flex flex-col items-start text-left rounded-2xl border-2 border-accent bg-surface hover:bg-accent-soft/40 p-6 shadow-sm transition-colors"
+                >
+                  <div className="h-12 w-12 rounded-xl bg-accent text-white flex items-center justify-center mb-4">
+                    <Import className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <div className="text-xl font-bold text-ink mb-1.5">
+                    {t.welcomeImportPicasa}
+                  </div>
+                  <div className="text-sm text-muted">
+                    {t.welcomeImportPicasaDesc}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleQuickAddDirectFolder()}
+                  className="flex flex-col items-start text-left rounded-2xl border-2 border-line bg-surface hover:border-accent/60 p-6 shadow-sm transition-colors"
+                >
+                  <div className="h-12 w-12 rounded-xl bg-subtle text-ink flex items-center justify-center mb-4">
+                    <FolderOpen className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <div className="text-xl font-bold text-ink mb-1.5">
+                    {t.welcomeAddFolder}
+                  </div>
+                  <div className="text-sm text-muted">
+                    {t.welcomeAddFolderDesc}
+                  </div>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Current view header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface/80 px-6 py-3.5 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex items-baseline gap-3">
+                    <h1 className="text-2xl font-bold text-ink m-0 truncate">
+                      {viewTitle}
+                    </h1>
+                    {currentAlbum?.albumDateDisplay && (
+                      <span className="text-sm font-medium text-muted shrink-0">
+                        {currentAlbum.albumDateDisplay}
+                      </span>
+                    )}
+                  </div>
+                  {currentAlbum?.description && (
+                    <p className="text-sm text-muted mt-1 mb-0">
+                      {currentAlbum.description}
+                    </p>
+                  )}
+                </div>
+
+                {currentAlbum && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExportAlbum(currentAlbum)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2.5 text-sm font-semibold text-white shadow-sm min-h-[42px]"
+                    >
+                      <HardDriveUpload className="w-4 h-4" aria-hidden="true" />
+                      <span>{t.exportAlbum}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingAlbum(currentAlbum);
+                        setAlbumFormOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface hover:bg-subtle px-3.5 py-2.5 text-sm font-medium text-ink min-h-[42px]"
+                    >
+                      <Edit3 className="w-4 h-4" aria-hidden="true" />
+                      <span>{t.editAlbum}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteAlbumTarget(currentAlbum)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface hover:bg-subtle px-3.5 py-2.5 text-sm font-medium text-danger min-h-[42px]"
+                    >
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      <span>{t.deleteAlbum}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <PhotoGrid
+                items={items}
+                thumbSize={settings.thumbSize}
+                onThumbSizeChange={(size) => {
+                  void onSettingsChanged({ ...settings, thumbSize: size });
+                }}
+                reorderable={canReorderHere}
+                onReorder={(ids) => void handleReorder(ids)}
+                selectedIds={selectedIds}
+                onToggleSelect={handleToggleSelect}
+                onClearSelection={() => setSelectedIds(new Set())}
+                onSelectAll={() => setSelectedIds(new Set(items.map((i) => i.id)))}
+                onOpenLightbox={(idx) => setLightboxIndex(idx)}
+                onAddSelectedToAlbum={() =>
+                  setAddToAlbumMediaIds(Array.from(selectedIds))
+                }
+                onRemoveSelectedFromAlbum={
+                  activeView.kind === "album"
+                    ? () => void handleRemoveSelectedFromAlbum()
+                    : undefined
+                }
+                onRotateSelected={() => void handleRotateSelected()}
+              />
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Live status toast */}
+      <div
+        aria-live="polite"
+        className="fixed bottom-16 right-6 z-40 pointer-events-none"
+      >
+        {toast && (
+          <div className="rounded-xl bg-ink text-surface px-4 py-3 text-sm font-medium shadow-xl">
+            {toast}
+          </div>
+        )}
+      </div>
+
+      {/* Lightbox */}
+      <Lightbox
+        items={items}
+        currentIndex={lightboxIndex}
+        slideshowIntervalSec={settings.slideshowIntervalSec}
+        onChangeIndex={setLightboxIndex}
+        onClose={() => setLightboxIndex(null)}
+        onRotate={handleRotate}
+        onSaveCaption={handleSaveCaption}
+        onAddToAlbum={(mid) => setAddToAlbumMediaIds([mid])}
+      />
+
+      {/* Modals */}
+      <PicasaImportWizard
+        open={picasaOpen}
+        onClose={() => setPicasaOpen(false)}
+        onImportComplete={() => {
+          void Promise.all([refreshSidebarAndStatus(), loadCurrentItems()]);
+        }}
+      />
+
+      <ExportAlbumModal
+        album={exportAlbum}
+        onClose={() => setExportAlbum(null)}
+      />
+
+      <AlbumFormModal
+        open={albumFormOpen}
+        editingAlbum={editingAlbum}
+        onClose={() => {
+          setAlbumFormOpen(false);
+          setEditingAlbum(null);
+        }}
+        onSubmit={async (name, description, dateDisplay) => {
+          if (editingAlbum) {
+            await api.updateAlbum(
+              editingAlbum.id,
+              name,
+              description,
+              editingAlbum.albumDate,
+              dateDisplay || null
+            );
+          } else {
+            const created = await api.createAlbum(
+              name,
+              description,
+              null,
+              dateDisplay || null
+            );
+            setActiveView({ kind: "album", albumId: created.id });
+          }
+          await refreshSidebarAndStatus();
+        }}
+      />
+
+      <AddToAlbumModal
+        open={addToAlbumMediaIds != null && addToAlbumMediaIds.length > 0}
+        albums={albums}
+        count={addToAlbumMediaIds?.length ?? 0}
+        onClose={() => setAddToAlbumMediaIds(null)}
+        onPickAlbum={async (albumId) => {
+          if (!addToAlbumMediaIds) return;
+          const added = await api.addItemsToAlbum(albumId, addToAlbumMediaIds);
+          const alb = albums.find((a) => a.id === albumId);
+          setSelectedIds(new Set());
+          await refreshSidebarAndStatus();
+          notify(t.statusAddedToAlbum(added, alb?.name ?? ""));
+        }}
+        onCreateAndAdd={async (newAlbumName) => {
+          if (!addToAlbumMediaIds) return;
+          const created = await api.createAlbum(newAlbumName);
+          const added = await api.addItemsToAlbum(
+            created.id,
+            addToAlbumMediaIds
+          );
+          setSelectedIds(new Set());
+          await refreshSidebarAndStatus();
+          notify(t.statusAddedToAlbum(added, created.name));
+        }}
+      />
+
+      <ConfirmDeleteAlbumModal
+        album={deleteAlbumTarget}
+        onClose={() => setDeleteAlbumTarget(null)}
+        onConfirm={async (albumId) => {
+          await api.deleteAlbum(albumId);
+          if (activeView.kind === "album" && activeView.albumId === albumId) {
+            setActiveView({ kind: "all" });
+          }
+          await refreshSidebarAndStatus();
+        }}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        roots={status?.roots ?? []}
+        appVersion={status?.appVersion ?? "0.1.0"}
+        onClose={() => setSettingsOpen(false)}
+        onSaveSettings={onSettingsChanged}
+        onRootsChanged={async () => {
+          await Promise.all([refreshSidebarAndStatus(), loadCurrentItems()]);
+        }}
+        onOpenPicasaImport={() => setPicasaOpen(true)}
+        onNotify={notify}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+
+  useEffect(() => {
+    void api
+      .getSettings()
+      .then(setSettings)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", settings.theme);
+  }, [settings.theme]);
+
+  const handleSaveSettings = useCallback(async (next: AppSettings) => {
+    setSettings(next);
+    try {
+      const saved = await api.saveSettings(next);
+      setSettings(saved);
+    } catch {
+      // Keep UI responsive in dev preview
+    }
+  }, []);
+
+  return (
+    <I18nProvider lang={settings.language}>
+      <PhotoHausWorkspace
+        settings={settings}
+        onSettingsChanged={handleSaveSettings}
+      />
+    </I18nProvider>
+  );
+}

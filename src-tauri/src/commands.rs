@@ -1,0 +1,490 @@
+use crate::db::albums::AlbumSummary;
+use crate::db::backup::BackupInfo;
+use crate::db::media::{FolderNode, LibraryStats, MediaItemDto};
+use crate::db::undo::{UndoResult, UndoState};
+use crate::db::{AppSettings, Database, LibraryRoot};
+use crate::error::{AppError, AppResult};
+use crate::export::{
+    estimate_album_export, export_album, list_removable_drives, ExportEstimate, ExportOptions,
+    ExportReport, RemovableDrive,
+};
+use crate::media::scanner::{scan_all_roots, scan_root_into_db, ScanSummary};
+use crate::media::thumbnails::ThumbnailService;
+use crate::picasa::importer::{
+    preview_picasa_import, run_picasa_import, PicasaImportPreview, PicasaImportReport,
+};
+use crate::updater::{check_nas_update, install_nas_update, UpdateCheckResult};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, State};
+
+pub struct AppState {
+    pub db: Arc<Database>,
+    pub thumbs: Arc<ThumbnailService>,
+    pub app_data_dir: PathBuf,
+    pub export_cancel: Arc<AtomicBool>,
+    pub backup_dirty: Arc<AtomicBool>,
+}
+
+impl AppState {
+    pub fn mark_backup_dirty(&self) {
+        self.backup_dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn effective_backup_dir(&self) -> Option<PathBuf> {
+        let settings = self.db.get_settings().ok()?;
+        if !settings.backup_enabled {
+            return None;
+        }
+        if let Some(custom) = settings.backup_dir {
+            return Some(PathBuf::from(custom));
+        }
+        // Default to <first_online_root>/_PhotoHaus_Backup
+        let roots = self.db.list_roots().ok()?;
+        roots
+            .into_iter()
+            .find(|r| r.online)
+            .map(|r| PathBuf::from(r.path).join("_PhotoHaus_Backup"))
+    }
+
+    pub fn effective_update_dir(&self) -> Option<PathBuf> {
+        let settings = self.db.get_settings().ok()?;
+        if let Some(custom) = settings.update_dir {
+            return Some(PathBuf::from(custom));
+        }
+        let roots = self.db.list_roots().ok()?;
+        roots
+            .into_iter()
+            .find(|r| r.online)
+            .map(|r| PathBuf::from(r.path).join("_PhotoHaus_Updates"))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryStatus {
+    pub roots: Vec<LibraryRoot>,
+    pub stats: LibraryStats,
+    pub any_offline: bool,
+    pub app_version: String,
+}
+
+#[tauri::command]
+pub fn get_library_status(state: State<'_, AppState>) -> AppResult<LibraryStatus> {
+    let roots = state.db.list_roots()?;
+    let stats = state.db.get_library_stats()?;
+    let any_offline = roots.iter().any(|r| !r.online);
+    Ok(LibraryStatus {
+        roots,
+        stats,
+        any_offline,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn add_library_root(
+    state: State<'_, AppState>,
+    path: String,
+    name: Option<String>,
+) -> AppResult<ScanSummary> {
+    let db = Arc::clone(&state.db);
+    let root_path = PathBuf::from(path);
+    let summary = tokio::task::spawn_blocking(move || {
+        let root = db.add_or_get_root(&root_path, name.as_deref())?;
+        scan_root_into_db(&db, root.id, &root_path)
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))??;
+    state.mark_backup_dirty();
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn remove_library_root(state: State<'_, AppState>, root_id: i64) -> AppResult<()> {
+    state.db.remove_root(root_id)?;
+    state.mark_backup_dirty();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn scan_library(state: State<'_, AppState>) -> AppResult<ScanSummary> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || scan_all_roots(&db))
+        .await
+        .map_err(|e| AppError::InvalidInput(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn preview_picasa(
+    photo_roots: Vec<String>,
+    picasa_appdata_dir: Option<String>,
+) -> AppResult<PicasaImportPreview> {
+    let roots: Vec<PathBuf> = photo_roots.into_iter().map(PathBuf::from).collect();
+    let appdata = picasa_appdata_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+    tokio::task::spawn_blocking(move || preview_picasa_import(&roots, appdata.as_deref()))
+        .await
+        .map_err(|e| AppError::InvalidInput(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn import_picasa(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    photo_roots: Vec<String>,
+    picasa_appdata_dir: Option<String>,
+) -> AppResult<PicasaImportReport> {
+    let db = Arc::clone(&state.db);
+    let roots: Vec<PathBuf> = photo_roots.into_iter().map(PathBuf::from).collect();
+    let appdata = picasa_appdata_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+
+    let report = tokio::task::spawn_blocking(move || {
+        run_picasa_import(&db, &roots, appdata.as_deref(), |evt| {
+            let _ = app.emit("import-progress", evt);
+        })
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))??;
+
+    state.mark_backup_dirty();
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn list_albums(state: State<'_, AppState>, sort: Option<String>) -> AppResult<Vec<AlbumSummary>> {
+    let sort_key = sort.unwrap_or_else(|| {
+        state
+            .db
+            .get_settings()
+            .map(|s| s.album_sort)
+            .unwrap_or_else(|_| "date_desc".to_string())
+    });
+    state.db.list_albums(&sort_key)
+}
+
+#[tauri::command]
+pub fn create_album(
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+    album_date: Option<String>,
+    album_date_display: Option<String>,
+) -> AppResult<AlbumSummary> {
+    let album = state.db.create_album(
+        &name,
+        description.as_deref().unwrap_or(""),
+        album_date.as_deref(),
+        album_date_display.as_deref(),
+    )?;
+    state.mark_backup_dirty();
+    Ok(album)
+}
+
+#[tauri::command]
+pub fn update_album(
+    state: State<'_, AppState>,
+    album_id: i64,
+    name: String,
+    description: String,
+    album_date: Option<String>,
+    album_date_display: Option<String>,
+) -> AppResult<AlbumSummary> {
+    let album = state.db.update_album(
+        album_id,
+        &name,
+        &description,
+        album_date.as_deref(),
+        album_date_display.as_deref(),
+    )?;
+    state.mark_backup_dirty();
+    Ok(album)
+}
+
+#[tauri::command]
+pub fn delete_album(state: State<'_, AppState>, album_id: i64) -> AppResult<()> {
+    state.db.delete_album(album_id)?;
+    state.mark_backup_dirty();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_album_items(state: State<'_, AppState>, album_id: i64) -> AppResult<Vec<MediaItemDto>> {
+    let items = state.db.get_album_items(album_id)?;
+    let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
+    state.thumbs.prioritize(&ids);
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn reorder_album_items(
+    state: State<'_, AppState>,
+    album_id: i64,
+    ordered_media_ids: Vec<i64>,
+) -> AppResult<()> {
+    state.db.reorder_album_items(album_id, &ordered_media_ids)?;
+    state.mark_backup_dirty();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn add_items_to_album(
+    state: State<'_, AppState>,
+    album_id: i64,
+    media_ids: Vec<i64>,
+) -> AppResult<usize> {
+    let added = state.db.add_items_to_album(album_id, &media_ids)?;
+    if added > 0 {
+        state.mark_backup_dirty();
+    }
+    Ok(added)
+}
+
+#[tauri::command]
+pub fn remove_items_from_album(
+    state: State<'_, AppState>,
+    album_id: i64,
+    media_ids: Vec<i64>,
+) -> AppResult<usize> {
+    let removed = state.db.remove_items_from_album(album_id, &media_ids)?;
+    if removed > 0 {
+        state.mark_backup_dirty();
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn get_folder_tree(state: State<'_, AppState>) -> AppResult<Vec<FolderNode>> {
+    state.db.get_folder_tree()
+}
+
+#[tauri::command]
+pub fn get_folder_items(
+    state: State<'_, AppState>,
+    folder_id: i64,
+    media_filter: Option<String>,
+) -> AppResult<Vec<MediaItemDto>> {
+    let items = state
+        .db
+        .get_folder_items(folder_id, media_filter.as_deref())?;
+    let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
+    state.thumbs.prioritize(&ids);
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn list_media_by_type(
+    state: State<'_, AppState>,
+    media_type: Option<String>,
+) -> AppResult<Vec<MediaItemDto>> {
+    let items = state.db.list_media_by_type(media_type.as_deref())?;
+    let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
+    state.thumbs.prioritize(&ids);
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn search_media(
+    state: State<'_, AppState>,
+    query: String,
+    media_filter: Option<String>,
+) -> AppResult<Vec<MediaItemDto>> {
+    let items = state.db.search_media(&query, media_filter.as_deref())?;
+    let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
+    state.thumbs.prioritize(&ids);
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn rotate_media(
+    state: State<'_, AppState>,
+    media_id: i64,
+    delta_degrees: i32,
+) -> AppResult<i32> {
+    let new_rot = state.db.rotate_media(media_id, delta_degrees)?;
+    state.thumbs.invalidate_thumb(media_id);
+    state.thumbs.prioritize(&[media_id]);
+    state.mark_backup_dirty();
+    Ok(new_rot)
+}
+
+#[tauri::command]
+pub fn update_caption(state: State<'_, AppState>, media_id: i64, caption: String) -> AppResult<()> {
+    state.db.update_caption(media_id, &caption)?;
+    state.mark_backup_dirty();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn prioritize_thumbnails(state: State<'_, AppState>, media_ids: Vec<i64>) {
+    state.thumbs.prioritize(&media_ids);
+}
+
+#[tauri::command]
+pub fn get_albums_for_media(state: State<'_, AppState>, media_id: i64) -> AppResult<Vec<i64>> {
+    state.db.get_albums_for_media(media_id)
+}
+
+#[tauri::command]
+pub fn get_undo_state(state: State<'_, AppState>) -> AppResult<UndoState> {
+    state.db.get_undo_state()
+}
+
+#[tauri::command]
+pub fn undo_last_action(state: State<'_, AppState>) -> AppResult<UndoResult> {
+    let res = state.db.undo_last_action()?;
+    if let Some(mid) = res.affected_media_id {
+        if res.action_type.as_deref() == Some("rotate_media") {
+            state.thumbs.invalidate_thumb(mid);
+            state.thumbs.prioritize(&[mid]);
+        }
+    }
+    if res.undone {
+        state.mark_backup_dirty();
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn get_removable_drives() -> Vec<RemovableDrive> {
+    list_removable_drives()
+}
+
+#[tauri::command]
+pub fn estimate_export(
+    state: State<'_, AppState>,
+    album_id: i64,
+    destination_dir: Option<String>,
+    quality: String,
+    include_videos: bool,
+) -> AppResult<ExportEstimate> {
+    let dest = destination_dir.filter(|s| !s.is_empty()).map(PathBuf::from);
+    estimate_album_export(&state.db, album_id, dest.as_deref(), &quality, include_videos)
+}
+
+#[tauri::command]
+pub async fn run_export_album(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    options: ExportOptions,
+) -> AppResult<ExportReport> {
+    state.export_cancel.store(false, Ordering::Relaxed);
+    let db = Arc::clone(&state.db);
+    let cancel = Arc::clone(&state.export_cancel);
+
+    tokio::task::spawn_blocking(move || {
+        export_album(&db, &options, &cancel, |evt| {
+            let _ = app.emit("export-progress", evt);
+        })
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))?
+}
+
+#[tauri::command]
+pub fn cancel_export(state: State<'_, AppState>) {
+    state.export_cancel.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn open_in_file_manager(path: String) -> AppResult<()> {
+    let p = Path::new(&path);
+    if !p.exists() {
+        return Err(AppError::NotFound(path));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(p).spawn()?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer").arg(p).spawn()?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open").arg(p).spawn()?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> AppResult<AppSettings> {
+    state.db.get_settings()
+}
+
+#[tauri::command]
+pub fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> AppResult<AppSettings> {
+    state.db.save_settings(&settings)?;
+    state.db.get_settings()
+}
+
+#[tauri::command]
+pub async fn run_backup_now(
+    state: State<'_, AppState>,
+    custom_dir: Option<String>,
+) -> AppResult<BackupInfo> {
+    let dir = custom_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| state.effective_backup_dir())
+        .ok_or_else(|| {
+            AppError::InvalidInput(
+                "Kein Backup-Ordner konfiguriert oder NAS nicht verbunden".into(),
+            )
+        })?;
+    let db = Arc::clone(&state.db);
+    let info = tokio::task::spawn_blocking(move || db.create_backup(&dir))
+        .await
+        .map_err(|e| AppError::InvalidInput(e.to_string()))??;
+    state.backup_dirty.store(false, Ordering::Relaxed);
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn list_backups(state: State<'_, AppState>) -> AppResult<Vec<BackupInfo>> {
+    let Some(dir) = state.effective_backup_dir() else {
+        return Ok(vec![]);
+    };
+    Database::list_backups(&dir)
+}
+
+#[tauri::command]
+pub fn restore_backup(state: State<'_, AppState>, backup_path: String) -> AppResult<()> {
+    state.db.restore_from_backup(Path::new(&backup_path))
+}
+
+#[tauri::command]
+pub fn check_for_update(state: State<'_, AppState>) -> AppResult<UpdateCheckResult> {
+    let Some(dir) = state.effective_update_dir() else {
+        return Ok(UpdateCheckResult {
+            update_available: false,
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            latest_version: None,
+            notes_de: None,
+            notes_en: None,
+            pub_date: None,
+            archive_path: None,
+            signature_verified: false,
+        });
+    };
+    check_nas_update(&dir)
+}
+
+#[tauri::command]
+pub fn apply_nas_update(app: AppHandle, state: State<'_, AppState>) -> AppResult<String> {
+    let dir = state.effective_update_dir().ok_or_else(|| {
+        AppError::Update("Update-Ordner nicht konfiguriert oder NAS nicht verbunden".into())
+    })?;
+    // Create a safety backup right before applying the update
+    if let Some(bdir) = state.effective_backup_dir() {
+        let _ = state.db.create_backup(&bdir);
+    }
+    let version = install_nas_update(&dir, &state.app_data_dir)?;
+    app.exit(0);
+    Ok(version)
+}

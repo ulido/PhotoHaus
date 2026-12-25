@@ -1,0 +1,243 @@
+use crate::db::media::MediaItemDto;
+use crate::db::Database;
+use crate::error::{AppError, AppResult};
+use crate::media::ffmpeg::{decode_heic_to_jpeg, extract_video_poster, probe_video};
+use crate::media::scanner::is_heic;
+use image::imageops::FilterType;
+use image::DynamicImage;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+
+const THUMB_MAX_EDGE: u32 = 420;
+
+pub struct ThumbnailService {
+    thumbs_dir: PathBuf,
+    preview_dir: PathBuf,
+    video_cache_dir: PathBuf,
+    queue: Arc<(Mutex<VecDeque<i64>>, Condvar)>,
+}
+
+impl ThumbnailService {
+    pub fn new(app_data_dir: &Path) -> Self {
+        let thumbs_dir = app_data_dir.join("thumbs");
+        let preview_dir = app_data_dir.join("previews");
+        let video_cache_dir = app_data_dir.join("video_cache");
+        let _ = std::fs::create_dir_all(&thumbs_dir);
+        let _ = std::fs::create_dir_all(&preview_dir);
+        let _ = std::fs::create_dir_all(&video_cache_dir);
+
+        Self {
+            thumbs_dir,
+            preview_dir,
+            video_cache_dir,
+            queue: Arc::new((Mutex::new(VecDeque::new()), Condvar::new())),
+        }
+    }
+
+    pub fn thumb_path(&self, media_id: i64) -> PathBuf {
+        let shard = format!("{:02x}", (media_id as u64) & 0xff);
+        self.thumbs_dir.join(shard).join(format!("{media_id}.webp"))
+    }
+
+    pub fn heic_preview_path(&self, media_id: i64) -> PathBuf {
+        self.preview_dir.join(format!("heic_{media_id}.jpg"))
+    }
+
+    pub fn video_transcode_path(&self, media_id: i64) -> PathBuf {
+        self.video_cache_dir.join(format!("vid_{media_id}.mp4"))
+    }
+
+    pub fn invalidate_thumb(&self, media_id: i64) {
+        let p = self.thumb_path(media_id);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// Pushes currently visible media IDs to the front of the thumbnail queue
+    /// so open albums become crisp within seconds even on a 2 TB NAS.
+    pub fn prioritize(&self, media_ids: &[i64]) {
+        if let Ok(mut q) = self.queue.0.lock() {
+            for &id in media_ids.iter().rev() {
+                if !q.contains(&id) {
+                    q.push_front(id);
+                }
+            }
+            self.queue.1.notify_all();
+        }
+    }
+
+    /// Spawns a conservative number of background workers (`min(cpus/2, 4)`)
+    /// so the 2016 Intel MacBook Pro stays cool and quiet while building thumbnails.
+    pub fn start_workers(self: &Arc<Self>, db: Arc<Database>) {
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
+        let worker_count = (cpus / 2).clamp(1, 4);
+
+        for worker_idx in 0..worker_count {
+            let service = Arc::clone(self);
+            let db = Arc::clone(&db);
+            std::thread::Builder::new()
+                .name(format!("photohaus-thumb-{worker_idx}"))
+                .spawn(move || loop {
+                    let next_id = {
+                        let (lock, cvar) = &*service.queue;
+                        let mut q = match lock.lock() {
+                            Ok(g) => g,
+                            Err(_) => return,
+                        };
+                        if let Some(id) = q.pop_front() {
+                            Some(id)
+                        } else {
+                            // Check DB for pending catch-up items when priority queue is empty
+                            drop(q);
+                            if let Ok(pending) = db.next_pending_thumb_ids(16) {
+                                if !pending.is_empty() {
+                                    if let Ok(mut q2) = lock.lock() {
+                                        let first = pending[0];
+                                        for &id in &pending[1..] {
+                                            if !q2.contains(&id) {
+                                                q2.push_back(id);
+                                            }
+                                        }
+                                        cvar.notify_all();
+                                        Some(first)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    if let Ok(q3) = lock.lock() {
+                                        let _ = cvar.wait_timeout(
+                                            q3,
+                                            std::time::Duration::from_secs(5),
+                                        );
+                                    }
+                                    None
+                                }
+                            } else {
+                                std::thread::sleep(std::time::Duration::from_secs(3));
+                                None
+                            }
+                        }
+                    };
+
+                    if let Some(media_id) = next_id {
+                        let _ = service.ensure_thumbnail(&db, media_id);
+                    }
+                })
+                .ok();
+        }
+    }
+
+    /// Generates and caches a WebP thumbnail if not already cached on disk.
+    /// Strictly read-only on the NAS original file!
+    pub fn ensure_thumbnail(&self, db: &Database, media_id: i64) -> AppResult<PathBuf> {
+        let dest = self.thumb_path(media_id);
+        let item = db.get_media_by_id(media_id)?;
+
+        if item.thumb_status == "ready" && dest.exists() {
+            return Ok(dest);
+        }
+
+        let src_path = item.absolute_path();
+        if !src_path.exists() {
+            // If cached thumbnail exists from earlier, keep serving it offline!
+            if dest.exists() {
+                return Ok(dest);
+            }
+            return Err(AppError::RootOffline(src_path.to_string_lossy().to_string()));
+        }
+
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        match self.generate_thumb_for_item(db, &item, &src_path, &dest) {
+            Ok(()) => {
+                let _ = db.set_thumb_status(media_id, "ready");
+                Ok(dest)
+            }
+            Err(e) => {
+                let _ = db.set_thumb_status(media_id, "failed");
+                Err(e)
+            }
+        }
+    }
+
+    fn generate_thumb_for_item(
+        &self,
+        db: &Database,
+        item: &MediaItemDto,
+        src_path: &Path,
+        dest_webp: &Path,
+    ) -> AppResult<()> {
+        let mut img: DynamicImage = if item.media_type == "video" {
+            let probe = probe_video(src_path);
+            let _ = db.update_media_dimensions(
+                item.id,
+                probe.width,
+                probe.height,
+                probe.duration_ms,
+            );
+            let tmp_jpg = dest_webp.with_extension("poster.jpg");
+            extract_video_poster(src_path, &tmp_jpg)?;
+            let loaded = image::open(&tmp_jpg)
+                .map_err(|e| AppError::Image(format!("Video-Frame lesen: {e}")))?;
+            let _ = std::fs::remove_file(&tmp_jpg);
+            loaded
+        } else if is_heic(src_path) {
+            let tmp_jpg = dest_webp.with_extension("heic.jpg");
+            decode_heic_to_jpeg(src_path, &tmp_jpg, Some(THUMB_MAX_EDGE * 2))?;
+            let loaded = image::open(&tmp_jpg)
+                .map_err(|e| AppError::Image(format!("HEIC-Vorschau lesen: {e}")))?;
+            let _ = std::fs::remove_file(&tmp_jpg);
+            loaded
+        } else {
+            let loaded = image::open(src_path)
+                .map_err(|e| AppError::Image(format!("Bild öffnen {}: {e}", item.filename)))?;
+            if item.width.is_none() || item.height.is_none() {
+                let _ = db.update_media_dimensions(
+                    item.id,
+                    Some(loaded.width() as i64),
+                    Some(loaded.height() as i64),
+                    None,
+                );
+            }
+            // Apply EXIF orientation for standard photos (sips already applies EXIF for HEIC)
+            apply_exif_orientation(loaded, item.exif_orientation)
+        };
+
+        // Apply non-destructive Picasa / user rotation
+        img = apply_user_rotation(img, item.user_rotation);
+
+        let thumb = img.resize(THUMB_MAX_EDGE, THUMB_MAX_EDGE, FilterType::Triangle);
+        let tmp_out = dest_webp.with_extension("webp.tmp");
+        thumb
+            .save_with_format(&tmp_out, image::ImageFormat::WebP)
+            .map_err(|e| AppError::Image(format!("WebP speichern: {e}")))?;
+        std::fs::rename(&tmp_out, dest_webp)?;
+        Ok(())
+    }
+}
+
+pub fn apply_exif_orientation(img: DynamicImage, orientation: i32) -> DynamicImage {
+    match orientation {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate270().fliph(),
+        8 => img.rotate270(),
+        _ => img,
+    }
+}
+
+pub fn apply_user_rotation(img: DynamicImage, degrees: i32) -> DynamicImage {
+    match degrees.rem_euclid(360) {
+        90 => img.rotate90(),
+        180 => img.rotate180(),
+        270 => img.rotate270(),
+        _ => img,
+    }
+}

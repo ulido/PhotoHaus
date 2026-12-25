@@ -1,0 +1,387 @@
+use image::{ImageBuffer, Rgb};
+use photohaus_lib::db::Database;
+use photohaus_lib::export::{export_album, ExportOptions};
+use photohaus_lib::media::scanner::{scan_all_roots, scan_root_into_db};
+use photohaus_lib::picasa::cxf_parser::parse_cxf_file;
+use photohaus_lib::picasa::importer::{preview_picasa_import, run_picasa_import};
+use photohaus_lib::picasa::ini_parser::parse_picasa_ini_str;
+use photohaus_lib::picasa::pal_parser::parse_pal_str;
+use photohaus_lib::picasa::{normalize_picasa_path, ole_date_to_iso, parse_album_date};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+fn make_test_jpeg(path: &Path, width: u32, height: u32, r: u8, g: u8, b: u8) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let img = ImageBuffer::from_fn(width, height, |_, _| Rgb([r, g, b]));
+    img.save(path).unwrap();
+}
+
+fn sha256_file(path: &Path) -> Vec<u8> {
+    let bytes = std::fs::read(path).unwrap();
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    hasher.finalize().to_vec()
+}
+
+fn build_pmp_strings(values: &[&str]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&0x3fcccccd_u32.to_le_bytes()); // magic
+    buf.extend_from_slice(&0_u16.to_le_bytes()); // string type
+    buf.extend_from_slice(&0_u16.to_le_bytes());
+    buf.extend_from_slice(&0x1332_u32.to_le_bytes());
+    buf.extend_from_slice(&0_u32.to_le_bytes());
+    buf.extend_from_slice(&(values.len() as u32).to_le_bytes());
+    for v in values {
+        buf.extend_from_slice(v.as_bytes());
+        buf.push(0);
+    }
+    buf
+}
+
+fn build_pmp_f64s(values: &[f64]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&0x3fcccccd_u32.to_le_bytes());
+    buf.extend_from_slice(&2_u16.to_le_bytes()); // f64 type
+    buf.extend_from_slice(&0_u16.to_le_bytes());
+    buf.extend_from_slice(&0x1332_u32.to_le_bytes());
+    buf.extend_from_slice(&0_u32.to_le_bytes());
+    buf.extend_from_slice(&(values.len() as u32).to_le_bytes());
+    for v in values {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    buf
+}
+
+#[test]
+fn test_real_testdata_cxf_and_collages_import() {
+    let testdata = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("testdata");
+    if !testdata.exists() {
+        // CI environment without local testdata
+        return;
+    }
+
+    // 1. Parse all real CXF files cleanly
+    let mut cxf_count = 0;
+    for entry in std::fs::read_dir(&testdata).unwrap().flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("cxf") {
+            let parsed = parse_cxf_file(&p).expect("CXF should parse cleanly");
+            assert!(parsed.album_uid.is_some());
+            assert!(parsed.album_title.is_some());
+            assert!(parsed.album_date_iso.is_some());
+            cxf_count += 1;
+        }
+    }
+    assert_eq!(cxf_count, 16, "Expected all 16 real testdata CXF files");
+
+    // 2. Run full Picasa importer directly against testdata (strictly read-only!)
+    let tmp_db_dir = TempDir::new().unwrap();
+    let db = Database::open(tmp_db_dir.path().join("test.db")).unwrap();
+
+    let preview = preview_picasa_import(&[testdata.clone()], None).unwrap();
+    assert_eq!(preview.collage_count, 16, "All 16 JPGs should pair with their CXF (including NFD SüdStmk)");
+    assert_eq!(preview.photo_count, 0);
+    assert_eq!(preview.albums_found, 4);
+
+    let report = run_picasa_import(&db, &[testdata.clone()], None, |_| {}).unwrap();
+    assert_eq!(report.collages_imported, 16);
+    assert_eq!(report.albums_imported, 4);
+
+    // 3. Check natural ordering of Lech 2020 collages ("Lech 2020.jpg", "Lech 2020-001.jpg", ..., "Lech 2020-009.jpg")
+    let albums = db.list_albums("date_desc").unwrap();
+    assert_eq!(albums.len(), 4);
+    assert_eq!(albums[0].name, "Lech 2020"); // September 2020 is newest!
+    assert_eq!(albums[0].item_count, 10);
+
+    let lech_items = db.get_album_items(albums[0].id).unwrap();
+    assert_eq!(lech_items[0].filename, "Lech 2020.jpg");
+    assert_eq!(lech_items[1].filename, "Lech 2020-001.jpg");
+    assert_eq!(lech_items[9].filename, "Lech 2020-009.jpg");
+
+    // Verify NFD/NFC German Umlaut album matched all 3 collages
+    let weinebene = albums
+        .iter()
+        .find(|a| a.name.contains("Weinebene"))
+        .expect("Weinebene album should exist");
+    assert_eq!(weinebene.item_count, 3);
+}
+
+#[test]
+fn test_picasa_parsers_ini_pal_dates_and_db3() {
+    assert_eq!(
+        normalize_picasa_path(r"$My Pictures\iPhoneLibrary\IMG_4324.JPG"),
+        "iPhoneLibrary/IMG_4324.JPG"
+    );
+    assert_eq!(
+        normalize_picasa_path(r"C:\Users\Oma\Pictures\Urlaub\Foto 1.jpg"),
+        "Users/Oma/Pictures/Urlaub/Foto 1.jpg"
+    );
+    assert_eq!(parse_album_date("Jänner 2019").as_deref(), Some("2019-01-01"));
+    assert_eq!(parse_album_date("März 2021").as_deref(), Some("2021-03-01"));
+    assert_eq!(parse_album_date("September 2020").as_deref(), Some("2020-09-01"));
+    assert_eq!(ole_date_to_iso(44075.0).as_deref(), Some("2020-09-01"));
+
+    let ini = r#"
+[.album:abc123]
+name=Sommerurlaub Österreich
+description=Wunderschöne Berge
+date=44075.0
+
+[IMG_001.JPG]
+albums=abc123
+rotate=rotate(1)
+caption=Blick vom Gipfel\nSuper Wetter
+"#;
+    let parsed_ini = parse_picasa_ini_str(ini);
+    assert_eq!(parsed_ini.albums["abc123"].name, "Sommerurlaub Österreich");
+    assert_eq!(parsed_ini.files["img_001.jpg"].rotation, Some(90));
+    assert_eq!(
+        parsed_ini.files["img_001.jpg"].caption.as_deref(),
+        Some("Blick vom Gipfel\nSuper Wetter")
+    );
+
+    let pal = r#"<?xml version="1.0" encoding="utf-8"?>
+<picasa2album>
+  <property name="uid" type="string" value="abc123"/>
+  <property name="name" type="string" value="Sommerurlaub Österreich"/>
+  <property name="date" type="real64" value="44075.0"/>
+  <files>
+    <filename>$My Pictures\Urlaub\IMG_002.JPG</filename>
+    <filename>$My Pictures\Urlaub\IMG_001.JPG</filename>
+  </files>
+</picasa2album>"#;
+    let parsed_pal = parse_pal_str(pal, "fallback").unwrap();
+    assert_eq!(parsed_pal.uid, "abc123");
+    assert_eq!(
+        parsed_pal.ordered_files,
+        vec!["Urlaub/IMG_002.JPG", "Urlaub/IMG_001.JPG"]
+    );
+}
+
+#[test]
+fn test_full_import_persistent_reorder_undo_backup_and_readonly_export() {
+    let tmp = TempDir::new().unwrap();
+    let nas_root = tmp.path().join("NAS_Photos");
+    let appdata = tmp.path().join("PicasaAppData");
+    let pal_dir = appdata.join("Picasa2Albums").join("hash1");
+    let db3_dir = appdata.join("Picasa2").join("db3");
+    std::fs::create_dir_all(&pal_dir).unwrap();
+    std::fs::create_dir_all(&db3_dir).unwrap();
+
+    // Create 3 distinct test images (landscape 200x100 so 90-deg rotation flips dimensions to 100x200!)
+    let p1 = nas_root.join("Urlaub").join("IMG_001.jpg");
+    let p2 = nas_root.join("Urlaub").join("IMG_002.jpg");
+    let p3 = nas_root.join("Urlaub").join("IMG_003.jpg");
+    make_test_jpeg(&p1, 200, 100, 220, 40, 40);
+    make_test_jpeg(&p2, 200, 100, 40, 220, 40);
+    make_test_jpeg(&p3, 200, 100, 40, 40, 220);
+
+    // Record original SHA-256 hashes to prove strict read-only guarantee
+    let hash1_before = sha256_file(&p1);
+    let hash2_before = sha256_file(&p2);
+    let hash3_before = sha256_file(&p3);
+
+    // Write .picasa.ini with rotation on IMG_001 and caption
+    std::fs::write(
+        nas_root.join("Urlaub").join(".picasa.ini"),
+        "[.album:albu1]\nname=Wachau Ausflug\ndate=44075.0\n\n[IMG_001.jpg]\nalbums=albu1\nrotate=rotate(1)\ncaption=Donau Blick\n",
+    )
+    .unwrap();
+
+    // Write .pal specifying exact order: IMG_003, IMG_001, IMG_002
+    std::fs::write(
+        pal_dir.join("albu1.pal"),
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<picasa2album>
+  <property name="uid" type="string" value="albu1"/>
+  <property name="name" type="string" value="Wachau Ausflug"/>
+  <property name="description" type="string" value="Schöner Tag an der Donau"/>
+  <files>
+    <filename>$My Pictures\Urlaub\IMG_003.jpg</filename>
+    <filename>$My Pictures\Urlaub\IMG_001.jpg</filename>
+    <filename>$My Pictures\Urlaub\IMG_002.jpg</filename>
+  </files>
+</picasa2album>"#,
+    )
+    .unwrap();
+
+    // Write db3 .pmp caption fallback for IMG_002
+    std::fs::write(db3_dir.join("imagedata_filename.pmp"), build_pmp_strings(&["IMG_002.jpg"])).unwrap();
+    std::fs::write(db3_dir.join("imagedata_caption.pmp"), build_pmp_strings(&["Weinberg im Abendlicht"])).unwrap();
+    std::fs::write(db3_dir.join("albumdata_uid.pmp"), build_pmp_strings(&["albu1"])).unwrap();
+    std::fs::write(db3_dir.join("albumdata_name.pmp"), build_pmp_strings(&["Wachau Ausflug"])).unwrap();
+    std::fs::write(db3_dir.join("albumdata_date.pmp"), build_pmp_f64s(&[44075.0])).unwrap();
+
+    let db_path = tmp.path().join("local_ssd").join("photohaus.db");
+    let db = Database::open(&db_path).unwrap();
+
+    let report = run_picasa_import(&db, &[nas_root.clone()], Some(&appdata), |_| {}).unwrap();
+    assert_eq!(report.photos_imported, 3);
+    assert_eq!(report.albums_imported, 1);
+    assert_eq!(report.rotations_applied, 1);
+
+    let albums = db.list_albums("date_desc").unwrap();
+    let album_id = albums[0].id;
+    let items = db.get_album_items(album_id).unwrap();
+    let names: Vec<&str> = items.iter().map(|i| i.filename.as_str()).collect();
+    assert_eq!(names, vec!["IMG_003.jpg", "IMG_001.jpg", "IMG_002.jpg"]);
+    assert_eq!(items[1].user_rotation, 90);
+    assert_eq!(items[1].caption, "Donau Blick");
+    assert_eq!(items[2].caption, "Weinberg im Abendlicht");
+
+    // Reorder album items: move IMG_002 to the front
+    let reordered_ids = vec![items[2].id, items[0].id, items[1].id];
+    db.reorder_album_items(album_id, &reordered_ids).unwrap();
+
+    // Simulate abrupt app restart by dropping and reopening SQLite DB from disk
+    drop(db);
+    let db = Database::open(&db_path).unwrap();
+    let persisted = db.get_album_items(album_id).unwrap();
+    assert_eq!(
+        persisted.iter().map(|i| i.filename.as_str()).collect::<Vec<_>>(),
+        vec!["IMG_002.jpg", "IMG_003.jpg", "IMG_001.jpg"],
+        "Custom photo order MUST survive restart"
+    );
+
+    // Create backup to separate NAS backup directory & verify restore
+    let backup_dir = tmp.path().join("_PhotoHaus_Backup");
+    let backup = db.create_backup(&backup_dir).unwrap();
+    assert!(backup_dir.join("photohaus-albums-latest.json").exists());
+
+    // Undo reorder -> restores original .pal order
+    let undo_res = db.undo_last_action().unwrap();
+    assert!(undo_res.undone);
+    let after_undo = db.get_album_items(album_id).unwrap();
+    assert_eq!(
+        after_undo.iter().map(|i| i.filename.as_str()).collect::<Vec<_>>(),
+        vec!["IMG_003.jpg", "IMG_001.jpg", "IMG_002.jpg"]
+    );
+
+    // Restore backup -> brings back the reordered state!
+    db.restore_from_backup(Path::new(&backup.path)).unwrap();
+    let after_restore = db.get_album_items(album_id).unwrap();
+    assert_eq!(
+        after_restore.iter().map(|i| i.filename.as_str()).collect::<Vec<_>>(),
+        vec!["IMG_002.jpg", "IMG_003.jpg", "IMG_001.jpg"]
+    );
+
+    // Export album to USB destination with numbered prefixes and baked rotation
+    let usb_dir = tmp.path().join("USB_Stick");
+    std::fs::create_dir_all(&usb_dir).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let exp_report = export_album(
+        &db,
+        &ExportOptions {
+            album_id,
+            destination_dir: usb_dir.to_string_lossy().to_string(),
+            prefix_order_numbers: true,
+            quality: "original".into(),
+            include_videos: true,
+            create_subfolder: true,
+        },
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(exp_report.exported_count, 3);
+
+    let out_dir = PathBuf::from(&exp_report.output_dir);
+    assert!(out_dir.join("001_IMG_002.jpg").exists());
+    assert!(out_dir.join("002_IMG_003.jpg").exists());
+    assert!(out_dir.join("003_IMG_001.jpg").exists());
+
+    // IMG_001 had a 90° non-destructive rotation -> exported copy MUST be rotated (100x200)
+    let exported_rot = image::open(out_dir.join("003_IMG_001.jpg")).unwrap();
+    assert_eq!((exported_rot.width(), exported_rot.height()), (100, 200));
+
+    // CRITICAL: Original files on NAS MUST be 100% byte-for-byte identical!
+    assert_eq!(sha256_file(&p1), hash1_before);
+    assert_eq!(sha256_file(&p2), hash2_before);
+    assert_eq!(sha256_file(&p3), hash3_before);
+
+    // Offline NAS resilience test: unmount (rename) NAS root and run scan -> ZERO rows deleted!
+    let offline_moved = tmp.path().join("NAS_Photos_UNMOUNTED");
+    std::fs::rename(&nas_root, &offline_moved).unwrap();
+    let scan_res = scan_all_roots(&db).unwrap();
+    assert_eq!(scan_res.roots_offline.len(), 1);
+    assert_eq!(db.get_library_stats().unwrap().total_items, 3);
+    assert_eq!(db.get_album_items(album_id).unwrap().len(), 3);
+
+    // Reconnect NAS & re-scan -> skips all 3 unchanged files cleanly
+    std::fs::rename(&offline_moved, &nas_root).unwrap();
+    let roots = db.list_roots().unwrap();
+    let rescan = scan_root_into_db(&db, roots[0].id, &nas_root).unwrap();
+    assert_eq!(rescan.skipped_unchanged, 3);
+    assert_eq!(rescan.new_files, 0);
+}
+
+#[test]
+fn test_nas_update_manifest_and_full_hd_export() {
+    use photohaus_lib::updater::check_nas_update;
+
+    let tmp = TempDir::new().unwrap();
+    let upd_dir = tmp.path().join("_PhotoHaus_Updates");
+    std::fs::create_dir_all(&upd_dir).unwrap();
+
+    // 1. Empty update dir -> no update
+    let none = check_nas_update(&upd_dir).unwrap();
+    assert!(!none.update_available);
+
+    // 2. Newer version manifest + archive -> detected cleanly
+    std::fs::write(upd_dir.join("PhotoHaus_9.9.0_universal.app.tar.gz"), b"fake-archive").unwrap();
+    std::fs::write(
+        upd_dir.join("latest.json"),
+        r#"{
+          "version": "9.9.0",
+          "notesDe": "Neue Funktionen",
+          "archiveFilename": "PhotoHaus_9.9.0_universal.app.tar.gz"
+        }"#,
+    )
+    .unwrap();
+    let found = check_nas_update(&upd_dir).unwrap();
+    assert!(found.update_available);
+    assert_eq!(found.latest_version.as_deref(), Some("9.9.0"));
+
+    // 3. Full HD export downscales large photos to <= 1920px while leaving originals untouched
+    let nas_root = tmp.path().join("Photos");
+    let big_img = nas_root.join("Big.jpg");
+    make_test_jpeg(&big_img, 2400, 1200, 90, 120, 200);
+    let orig_hash = sha256_file(&big_img);
+
+    let db = Database::open(tmp.path().join("ph.db")).unwrap();
+    let root = db.add_or_get_root(&nas_root, None).unwrap();
+    scan_root_into_db(&db, root.id, &nas_root).unwrap();
+    let items = db.list_media_by_type(None).unwrap();
+    let alb = db.create_album("TV Export", "", None, None).unwrap();
+    db.add_items_to_album(alb.id, &[items[0].id]).unwrap();
+
+    let out = tmp.path().join("Out");
+    std::fs::create_dir_all(&out).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let report = export_album(
+        &db,
+        &ExportOptions {
+            album_id: alb.id,
+            destination_dir: out.to_string_lossy().to_string(),
+            prefix_order_numbers: true,
+            quality: "full_hd".into(),
+            include_videos: true,
+            create_subfolder: true,
+        },
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(report.exported_count, 1);
+    let exported = image::open(PathBuf::from(&report.output_dir).join("001_Big.jpg")).unwrap();
+    assert_eq!((exported.width(), exported.height()), (1920, 960));
+    assert_eq!(sha256_file(&big_img), orig_hash);
+}
