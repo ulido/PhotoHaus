@@ -47,6 +47,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   sidebarTab: "albums",
   folderViewMode: "flat_date",
   folderPhotoSort: "newest",
+  lastView: null,
   backupEnabled: true,
   backupDir: null,
   updateDir: null,
@@ -54,11 +55,44 @@ const DEFAULT_SETTINGS: AppSettings = {
   slideshowIntervalSec: 4,
 };
 
+function serializeView(v: ActiveView): string | null {
+  if (v.kind === "album") return `album:${v.albumId}`;
+  if (v.kind === "folder") return `folder:${v.folderId}`;
+  return null;
+}
+
+function resolveInitialView(
+  savedLastView: string | null,
+  albums: AlbumSummary[],
+  folders: FolderNode[]
+): ActiveView {
+  if (savedLastView) {
+    const [kind, idStr] = savedLastView.split(":");
+    const id = Number(idStr);
+    if (kind === "album" && albums.some((a) => a.id === id)) {
+      return { kind: "album", albumId: id };
+    }
+    if (kind === "folder" && folders.some((f) => f.id === id)) {
+      return { kind: "folder", folderId: id };
+    }
+  }
+  const pinned = folders.find((f) => f.pinned);
+  if (pinned) return { kind: "folder", folderId: pinned.id };
+  if (albums.length > 0) return { kind: "album", albumId: albums[0].id };
+  const newestFolder = folders
+    .filter((f) => f.directCount > 0)
+    .sort((a, b) => (b.newestTakenAt ?? "").localeCompare(a.newestTakenAt ?? ""))[0];
+  if (newestFolder) return { kind: "folder", folderId: newestFolder.id };
+  return { kind: "all" };
+}
+
 function PhotoHausWorkspace({
   settings,
+  settingsLoaded,
   onSettingsChanged,
 }: {
   settings: AppSettings;
+  settingsLoaded: boolean;
   onSettingsChanged: (s: AppSettings) => Promise<void>;
 }) {
   const { lang, t } = useI18n();
@@ -66,7 +100,8 @@ function PhotoHausWorkspace({
   const [status, setStatus] = useState<LibraryStatus | null>(null);
   const [albums, setAlbums] = useState<AlbumSummary[]>([]);
   const [folders, setFolders] = useState<FolderNode[]>([]);
-  const [activeView, setActiveView] = useState<ActiveView>({ kind: "all" });
+  const [activeView, setActiveView] = useState<ActiveView | null>(null);
+  const initialViewAppliedRef = useRef(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [searching, setSearching] = useState(false);
@@ -122,7 +157,29 @@ function PhotoHausWorkspace({
     setAlbums(albs);
     setFolders(flds);
     setUndoState(undo);
+    return { st, albs, flds };
   }, [settings.albumSort]);
+
+  // Restore last used view once settings + initial albums/folders are loaded
+  useEffect(() => {
+    if (!settingsLoaded || initialViewAppliedRef.current) return;
+    if (status == null) return;
+    initialViewAppliedRef.current = true;
+    const restored = resolveInitialView(settings.lastView, albums, folders);
+    setActiveView(restored);
+  }, [settingsLoaded, status, settings.lastView, albums, folders]);
+
+  const selectViewAndPersist = useCallback(
+    (v: ActiveView) => {
+      setSearchQuery("");
+      setActiveView(v);
+      const serialized = serializeView(v);
+      if (serialized && serialized !== settings.lastView) {
+        void onSettingsChanged({ ...settings, lastView: serialized });
+      }
+    },
+    [settings, onSettingsChanged]
+  );
 
   // Debounce search input (300ms) and require >= 2 characters so typing a single letter never triggers a 90k scan
   useEffect(() => {
@@ -150,6 +207,8 @@ function PhotoHausWorkspace({
       let loaded: MediaItem[] = [];
       if (isSearching) {
         loaded = await api.searchMedia(debouncedSearch, filterParam);
+      } else if (!activeView) {
+        return;
       } else {
         switch (activeView.kind) {
           case "all":
@@ -223,22 +282,22 @@ function PhotoHausWorkspace({
   }, [loadCurrentItems]);
 
   const currentAlbum = useMemo(() => {
-    if (activeView.kind !== "album") return null;
+    if (activeView?.kind !== "album") return null;
     return albums.find((a) => a.id === activeView.albumId) ?? null;
   }, [activeView, albums]);
 
   const currentFolder = useMemo(() => {
-    if (activeView.kind !== "folder") return null;
+    if (activeView?.kind !== "folder") return null;
     return folders.find((f) => f.id === activeView.folderId) ?? null;
   }, [activeView, folders]);
 
   const canReorderHere =
-    activeView.kind === "album" &&
+    activeView?.kind === "album" &&
     mediaFilter === "all" &&
     debouncedSearch.length === 0;
 
   const handleReorder = async (orderedIds: number[]) => {
-    if (activeView.kind !== "album") return;
+    if (activeView?.kind !== "album") return;
     // Optimistic immediate UI update
     const byId = new Map(items.map((i) => [i.id, i]));
     const nextItems = orderedIds
@@ -328,7 +387,7 @@ function PhotoHausWorkspace({
   };
 
   const handleRemoveSelectedFromAlbum = async () => {
-    if (activeView.kind !== "album" || selectedIds.size === 0) return;
+    if (activeView?.kind !== "album" || selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
     const removed = await api.removeItemsFromAlbum(activeView.albumId, ids);
     setSelectedIds(new Set());
@@ -365,7 +424,7 @@ function PhotoHausWorkspace({
     if (debouncedSearch.length >= 2) return `„${debouncedSearch}“`;
     if (currentAlbum) return currentAlbum.name;
     if (currentFolder) return currentFolder.name;
-    if (activeView.kind === "collages") return t.collagesView;
+    if (activeView?.kind === "collages") return t.collagesView;
     return t.allPhotos;
   })();
 
@@ -457,8 +516,7 @@ function PhotoHausWorkspace({
           <Sidebar
             albums={albums}
             folders={folders}
-            stats={status?.stats ?? null}
-            activeView={activeView}
+            activeView={activeView ?? { kind: "all" }}
             sidebarTab={settings.sidebarTab}
             onChangeSidebarTab={(tab) => {
               void onSettingsChanged({ ...settings, sidebarTab: tab });
@@ -478,10 +536,7 @@ function PhotoHausWorkspace({
               void onSettingsChanged({ ...settings, folderViewMode: nextMode });
             }}
             onToggleFolderPin={(folder) => void handleToggleFolderPin(folder)}
-            onSelectView={(v) => {
-              setSearchQuery("");
-              setActiveView(v);
-            }}
+            onSelectView={selectViewAndPersist}
             onCreateAlbum={() => {
               setEditingAlbum(null);
               setAlbumFormOpen(true);
@@ -650,7 +705,7 @@ function PhotoHausWorkspace({
                   setAddToAlbumMediaIds(Array.from(selectedIds))
                 }
                 onRemoveSelectedFromAlbum={
-                  activeView.kind === "album"
+                  activeView?.kind === "album"
                     ? () => void handleRemoveSelectedFromAlbum()
                     : undefined
                 }
@@ -722,7 +777,7 @@ function PhotoHausWorkspace({
               null,
               dateDisplay || null
             );
-            setActiveView({ kind: "album", albumId: created.id });
+            selectViewAndPersist({ kind: "album", albumId: created.id });
           }
           await refreshSidebarAndStatus();
         }}
@@ -759,10 +814,10 @@ function PhotoHausWorkspace({
         onClose={() => setDeleteAlbumTarget(null)}
         onConfirm={async (albumId) => {
           await api.deleteAlbum(albumId);
-          if (activeView.kind === "album" && activeView.albumId === albumId) {
-            setActiveView({ kind: "all" });
+          const { albs, flds } = await refreshSidebarAndStatus();
+          if (activeView?.kind === "album" && activeView.albumId === albumId) {
+            selectViewAndPersist(resolveInitialView(null, albs, flds));
           }
-          await refreshSidebarAndStatus();
         }}
       />
 
@@ -785,12 +840,18 @@ function PhotoHausWorkspace({
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   useEffect(() => {
     void api
       .getSettings()
-      .then(setSettings)
-      .catch(() => {});
+      .then((loaded) => {
+        setSettings(loaded);
+        setSettingsLoaded(true);
+      })
+      .catch(() => {
+        setSettingsLoaded(true);
+      });
   }, []);
 
   useEffect(() => {
@@ -811,6 +872,7 @@ export default function App() {
     <I18nProvider lang={settings.language}>
       <PhotoHausWorkspace
         settings={settings}
+        settingsLoaded={settingsLoaded}
         onSettingsChanged={handleSaveSettings}
       />
     </I18nProvider>

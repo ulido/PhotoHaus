@@ -30,6 +30,7 @@ export interface AppSettings {
   sidebarTab: "albums" | "folders";
   folderViewMode: "flat_date" | "tree_alpha";
   folderPhotoSort: "newest" | "oldest";
+  lastView: string | null;
   backupEnabled: boolean;
   backupDir: string | null;
   updateDir: string | null;

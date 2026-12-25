@@ -34,6 +34,7 @@ pub struct AppSettings {
     pub sidebar_tab: String,          // "albums" | "folders"
     pub folder_view_mode: String,     // "flat_date" | "tree_alpha"
     pub folder_photo_sort: String,    // "newest" | "oldest"
+    pub last_view: Option<String>,    // e.g. "album:12" | "folder:5"
     pub backup_enabled: bool,
     pub backup_dir: Option<String>,
     pub update_dir: Option<String>,
@@ -51,6 +52,7 @@ impl Default for AppSettings {
             sidebar_tab: "albums".to_string(),
             folder_view_mode: "flat_date".to_string(),
             folder_photo_sort: "newest".to_string(),
+            last_view: None,
             backup_enabled: true,
             backup_dir: None,
             update_dir: None,
@@ -314,6 +316,7 @@ impl Database {
         if let Some(v) = self.get_setting("folder_photo_sort")? {
             settings.folder_photo_sort = v;
         }
+        settings.last_view = self.get_setting("last_view")?.filter(|s| !s.is_empty());
         if let Some(v) = self.get_setting("backup_enabled")? {
             settings.backup_enabled = v == "true";
         }
@@ -336,6 +339,7 @@ impl Database {
         self.set_setting("sidebar_tab", &settings.sidebar_tab)?;
         self.set_setting("folder_view_mode", &settings.folder_view_mode)?;
         self.set_setting("folder_photo_sort", &settings.folder_photo_sort)?;
+        self.set_setting("last_view", settings.last_view.as_deref().unwrap_or(""))?;
         self.set_setting("backup_enabled", if settings.backup_enabled { "true" } else { "false" })?;
         self.set_setting("backup_dir", settings.backup_dir.as_deref().unwrap_or(""))?;
         self.set_setting("update_dir", settings.update_dir.as_deref().unwrap_or(""))?;

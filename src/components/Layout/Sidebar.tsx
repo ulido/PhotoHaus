@@ -8,23 +8,16 @@ import {
   FolderOpen,
   FolderTree,
   Images,
-  Layers,
   Pin,
   Plus,
 } from "lucide-react";
 import { thumbUrl } from "../../api";
 import { useI18n } from "../../i18n";
-import type {
-  ActiveView,
-  AlbumSummary,
-  FolderNode,
-  LibraryStats,
-} from "../../types";
+import type { ActiveView, AlbumSummary, FolderNode } from "../../types";
 
 interface SidebarProps {
   albums: AlbumSummary[];
   folders: FolderNode[];
-  stats: LibraryStats | null;
   activeView: ActiveView;
   sidebarTab: "albums" | "folders";
   onChangeSidebarTab: (tab: "albums" | "folders") => void;
@@ -84,7 +77,6 @@ function parentSubtitle(relPath: string): string {
 export function Sidebar({
   albums,
   folders,
-  stats,
   activeView,
   sidebarTab,
   onChangeSidebarTab,
@@ -331,47 +323,10 @@ export function Sidebar({
 
   return (
     <aside className="w-[310px] shrink-0 border-r border-line bg-surface flex flex-col overflow-hidden">
-      {/* Top fixed quick-access zone: All Photos, Collages, and Pinned Folder shortcuts */}
-      <div className="px-3 pt-3 pb-2.5 border-b border-line space-y-1 shrink-0">
-        <button
-          type="button"
-          onClick={() => onSelectView({ kind: "all" })}
-          className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium min-h-[40px] transition-colors ${
-            activeView.kind === "all"
-              ? "bg-accent-soft text-accent font-semibold"
-              : "text-ink hover:bg-subtle"
-          }`}
-        >
-          <Images className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="flex-1 text-left">{t.allPhotos}</span>
-          {stats && (
-            <span className="text-xs text-muted tabular-nums">
-              {stats.totalItems}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onSelectView({ kind: "collages" })}
-          className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium min-h-[40px] transition-colors ${
-            activeView.kind === "collages"
-              ? "bg-accent-soft text-accent font-semibold"
-              : "text-ink hover:bg-subtle"
-          }`}
-        >
-          <Layers className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="flex-1 text-left">{t.collagesView}</span>
-          {stats && (
-            <span className="text-xs text-muted tabular-nums">
-              {stats.collageCount}
-            </span>
-          )}
-        </button>
-
-        {/* Always-accessible 1-click shortcuts for Pinned Folders (e.g. current year iPhone sync folder) */}
+      {/* Top fixed zone: Pinned Folder shortcuts (if any) + prominent [ Alben ] | [ Ordner ] tabs */}
+      <div className="px-3 pt-3 pb-2.5 border-b border-line space-y-2 shrink-0">
         {pinnedFolders.length > 0 && (
-          <div className="pt-1.5 space-y-1">
+          <div className="space-y-1">
             <div className="px-2 text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
               {t.pinnedFolders}
             </div>
@@ -409,7 +364,7 @@ export function Sidebar({
         <div
           role="tablist"
           aria-label={`${t.albums} / ${t.folders}`}
-          className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-subtle p-1 mt-2"
+          className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-subtle p-1"
         >
           <button
             type="button"
