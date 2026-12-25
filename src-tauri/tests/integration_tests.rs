@@ -395,3 +395,68 @@ fn test_nas_update_manifest_and_full_hd_export() {
     assert_eq!((exported.width(), exported.height()), (1920, 960));
     assert_eq!(sha256_file(&big_img), orig_hash);
 }
+
+#[test]
+fn test_minisign2_slh_dsa_signature_verification() {
+    use photohaus_lib::updater::{verify_update_signature, UpdateManifest};
+    use std::process::Command;
+
+    // Locate minisign binary if installed (e.g. Homebrew minisign 2.0.1 generating SLH-DSA keys)
+    let minisign_bin = ["/opt/homebrew/bin/minisign", "/usr/local/bin/minisign", "minisign"]
+        .into_iter()
+        .find(|p| Command::new(p).arg("-v").output().map(|o| o.status.success()).unwrap_or(false));
+    let Some(bin) = minisign_bin else {
+        return;
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let pub_path = tmp.path().join("test.pub");
+    let key_path = tmp.path().join("test.key");
+    let archive_path = tmp.path().join("PhotoHaus_1.0.0_universal.app.tar.gz");
+    let sig_path = tmp.path().join("PhotoHaus_1.0.0_universal.app.tar.gz.sig");
+
+    // Generate a real Minisign 2 (SLH-DSA) keypair and sign an archive
+    assert!(Command::new(bin)
+        .args(["-G", "-W", "-p"])
+        .arg(&pub_path)
+        .arg("-s")
+        .arg(&key_path)
+        .status()
+        .unwrap()
+        .success());
+
+    std::fs::write(&archive_path, b"signed-photohaus-archive-bytes").unwrap();
+    assert!(Command::new(bin)
+        .args(["-S", "-s"])
+        .arg(&key_path)
+        .arg("-m")
+        .arg(&archive_path)
+        .arg("-x")
+        .arg(&sig_path)
+        .status()
+        .unwrap()
+        .success());
+
+    let pubkey_full = std::fs::read_to_string(&pub_path).unwrap();
+    let manifest = UpdateManifest {
+        version: "1.0.0".into(),
+        notes_de: None,
+        notes_en: None,
+        pub_date: None,
+        archive_filename: "PhotoHaus_1.0.0_universal.app.tar.gz".into(),
+        signature: None,
+        signature_filename: Some("PhotoHaus_1.0.0_universal.app.tar.gz.sig".into()),
+    };
+
+    // Valid signature MUST verify cleanly using the full two-line .pub file!
+    let verified = verify_update_signature(tmp.path(), &manifest, &archive_path, Some(&pubkey_full))
+        .expect("Minisign 2 SLH-DSA signature should verify cleanly");
+    assert!(verified);
+
+    // Tampered archive MUST be rejected!
+    std::fs::write(&archive_path, b"tampered-bytes").unwrap();
+    assert!(
+        verify_update_signature(tmp.path(), &manifest, &archive_path, Some(&pubkey_full)).is_err(),
+        "Tampered archive must fail signature verification"
+    );
+}

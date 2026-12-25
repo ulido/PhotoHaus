@@ -132,7 +132,7 @@ pub fn verify_update_signature(
 
     let archive_bytes = std::fs::read(archive_path)?;
     pubkey
-        .verify(&archive_bytes, &sig, false)
+        .verify(&archive_bytes, &sig, true)
         .map_err(|e| AppError::Update(format!("Signaturprüfung fehlgeschlagen: {e}")))?;
 
     Ok(true)
