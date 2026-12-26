@@ -575,9 +575,18 @@ where
                     .cxf_info
                     .as_ref()
                     .and_then(|c| serde_json::to_string(c).ok());
+                let cxf_date = f
+                    .cxf_info
+                    .as_ref()
+                    .and_then(|c| c.album_date_iso.as_deref());
                 tx.execute(
-                    "UPDATE media_items SET media_type = 'collage', collage_source_json = COALESCE(?1, collage_source_json) WHERE id = ?2",
-                    params![source_json, media_id],
+                    "UPDATE media_items
+                     SET media_type = 'collage',
+                         collage_source_json = COALESCE(?1, collage_source_json),
+                         taken_at = CASE WHEN date_source = 'mtime' AND ?2 IS NOT NULL THEN ?2 ELSE taken_at END,
+                         date_source = CASE WHEN date_source = 'mtime' AND ?2 IS NOT NULL THEN 'cxf' ELSE date_source END
+                     WHERE id = ?3",
+                    params![source_json, cxf_date, media_id],
                 )?;
             }
 

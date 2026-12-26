@@ -53,6 +53,45 @@ pub struct VideoProbe {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration_ms: Option<i64>,
+    pub creation_time: Option<String>,
+}
+
+/// Parses QuickTime/MP4 creation timestamps into local wall-clock `YYYY-MM-DDTHH:MM:SS`.
+pub fn normalize_video_creation_time(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 10 {
+        return None;
+    }
+    // Reject bogus epoch/zero dates written by some older cameras
+    if trimmed.starts_with("0000") || trimmed.starts_with("1904-01-01") {
+        return None;
+    }
+    // Full RFC3339 / ISO-8601 with timezone (e.g. "2020-09-12T12:35:22.000000Z" or "+0200")
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        if trimmed.ends_with('Z') || trimmed.ends_with('z') {
+            return Some(
+                dt.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%dT%H:%M:%S")
+                    .to_string(),
+            );
+        }
+        // QuickTime creationdate already includes the camera's local offset (+0200) -> keep wall-clock time
+        return Some(dt.format("%Y-%m-%dT%H:%M:%S").to_string());
+    }
+    // Apple QuickTime format with "+0200" (no colon in offset)
+    if let Ok(dt) = chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%z") {
+        return Some(dt.format("%Y-%m-%dT%H:%M:%S").to_string());
+    }
+    // Bare "YYYY-MM-DD HH:MM:SS" or "YYYY-MM-DDTHH:MM:SS"
+    let date_part = trimmed[0..10].replace(':', "-");
+    if !date_part[0..4].chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if trimmed.len() >= 19 {
+        let time_part = &trimmed[11..19];
+        return Some(format!("{date_part}T{time_part}"));
+    }
+    Some(date_part)
 }
 
 pub fn probe_video(path: &Path) -> VideoProbe {
@@ -66,7 +105,7 @@ pub fn probe_video(path: &Path) -> VideoProbe {
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height:format=duration",
+            "stream=width,height:stream_tags=creation_time:format=duration:format_tags=creation_time,com.apple.quicktime.creationdate",
             "-of",
             "json",
         ])
@@ -91,10 +130,18 @@ pub fn probe_video(path: &Path) -> VideoProbe {
         .and_then(|s| s.parse::<f64>().ok())
         .map(|sec| (sec * 1000.0).round() as i64);
 
+    // Prefer Apple QuickTime creationdate (preserves local camera timezone), then format/stream creation_time
+    let creation_raw = val["format"]["tags"]["com.apple.quicktime.creationdate"]
+        .as_str()
+        .or_else(|| val["format"]["tags"]["creation_time"].as_str())
+        .or_else(|| val["streams"][0]["tags"]["creation_time"].as_str());
+    let creation_time = creation_raw.and_then(normalize_video_creation_time);
+
     VideoProbe {
         width,
         height,
         duration_ms,
+        creation_time,
     }
 }
 

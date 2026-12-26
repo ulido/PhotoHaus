@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS media_items (
     height INTEGER,
     duration_ms INTEGER,
     taken_at TEXT,
+    date_source TEXT NOT NULL DEFAULT 'mtime',
     exif_orientation INTEGER NOT NULL DEFAULT 1,
     user_rotation INTEGER NOT NULL DEFAULT 0 CHECK(user_rotation IN (0, 90, 180, 270)),
     caption TEXT NOT NULL DEFAULT '',
@@ -377,6 +378,20 @@ fn run_migrations(conn: &Connection) -> AppResult<()> {
     };
     if !has_last_used {
         conn.execute("ALTER TABLE albums ADD COLUMN last_used_at TEXT", [])?;
+    }
+
+    let has_date_source: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(media_items)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        cols.iter().any(|c| c == "date_source")
+    };
+    if !has_date_source {
+        conn.execute(
+            "ALTER TABLE media_items ADD COLUMN date_source TEXT NOT NULL DEFAULT 'mtime'",
+            [],
+        )?;
     }
 
     // One-time cleanup of 0-entry ghost Picasa albums imported from db3 folders/people in <=0.1.1

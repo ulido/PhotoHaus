@@ -306,6 +306,19 @@ function PhotoHausWorkspace({
     };
   }, [refreshSidebarAndStatus, loadCurrentItems, notify, t]);
 
+  // Listen for background capture-date backfill updates (quietly refreshes displayed timestamps)
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<number>("library-dates-updated", () => {
+      void Promise.all([refreshSidebarAndStatus(), loadCurrentItems()]);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [refreshSidebarAndStatus, loadCurrentItems]);
+
   useEffect(() => {
     void loadCurrentItems();
     setSelectedIds(new Set());

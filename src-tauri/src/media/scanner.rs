@@ -1,7 +1,7 @@
 use crate::db::{is_root_online, Database};
 use crate::error::{AppError, AppResult};
 use crate::picasa::normalize_key;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -119,8 +119,15 @@ pub struct ExifExtract {
     pub caption: Option<String>,
 }
 
+/// Formats a Unix `file_mtime` timestamp in the user's local timezone (used only as a
+/// last-resort fallback when no EXIF / video / CXF capture timestamp exists).
+pub fn format_mtime_local(file_mtime: i64) -> Option<String> {
+    DateTime::<Utc>::from_timestamp(file_mtime, 0)
+        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%dT%H:%M:%S").to_string())
+}
+
 /// Reads EXIF orientation, capture date, and ImageDescription from a photo file.
-/// Called lazily when opening a file for thumbnailing or exporting (never during SMB walk).
+/// Called lazily when opening a file for thumbnailing, exporting, or background date backfill.
 pub fn read_exif_metadata(path: &Path) -> ExifExtract {
     let mut out = ExifExtract {
         orientation: 1,
@@ -128,41 +135,61 @@ pub fn read_exif_metadata(path: &Path) -> ExifExtract {
         caption: None,
     };
 
-    let Ok(file) = File::open(path) else {
-        return out;
-    };
-    let mut reader = BufReader::new(file);
-    let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) else {
-        return out;
-    };
+    if let Ok(file) = File::open(path) {
+        let mut reader = BufReader::new(file);
+        if let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) {
+            if let Some(field) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY) {
+                if let Some(v) = field.value.get_uint(0) {
+                    if (1..=8).contains(&v) {
+                        out.orientation = v as i32;
+                    }
+                }
+            }
 
-    if let Some(field) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY) {
-        if let Some(v) = field.value.get_uint(0) {
-            if (1..=8).contains(&v) {
-                out.orientation = v as i32;
+            for tag in [
+                exif::Tag::DateTimeOriginal,
+                exif::Tag::DateTimeDigitized,
+                exif::Tag::DateTime,
+            ] {
+                if let Some(field) = exif.get_field(tag, exif::In::PRIMARY) {
+                    let raw = field.display_value().to_string();
+                    if let Some(iso) = normalize_exif_datetime(&raw) {
+                        out.taken_at = Some(iso);
+                        break;
+                    }
+                }
+            }
+
+            if let Some(field) = exif.get_field(exif::Tag::ImageDescription, exif::In::PRIMARY) {
+                let desc = field.display_value().to_string();
+                let cleaned = desc.trim().trim_matches('"').trim().to_string();
+                if !cleaned.is_empty() && cleaned != "OLYMPUS DIGITAL CAMERA" && cleaned != "SONY DSC" {
+                    out.caption = Some(cleaned);
+                }
             }
         }
     }
 
-    for tag in [
-        exif::Tag::DateTimeOriginal,
-        exif::Tag::DateTimeDigitized,
-        exif::Tag::DateTime,
-    ] {
-        if let Some(field) = exif.get_field(tag, exif::In::PRIMARY) {
-            let raw = field.display_value().to_string();
-            if let Some(iso) = normalize_exif_datetime(&raw) {
-                out.taken_at = Some(iso);
-                break;
+    // macOS fallback for HEIC/HEIF containers where kamadak-exif misses the capture date:
+    // `sips -g creation` reads the embedded EXIF creation date without decoding pixels.
+    #[cfg(target_os = "macos")]
+    if out.taken_at.is_none() && is_heic(path) {
+        if let Ok(output) = std::process::Command::new("/usr/bin/sips")
+            .args(["-g", "creation"])
+            .arg(path)
+            .output()
+        {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for line in stdout.lines() {
+                    if let Some((_, val)) = line.split_once("creation:") {
+                        if let Some(iso) = normalize_exif_datetime(val.trim()) {
+                            out.taken_at = Some(iso);
+                            break;
+                        }
+                    }
+                }
             }
-        }
-    }
-
-    if let Some(field) = exif.get_field(exif::Tag::ImageDescription, exif::In::PRIMARY) {
-        let desc = field.display_value().to_string();
-        let cleaned = desc.trim().trim_matches('"').trim().to_string();
-        if !cleaned.is_empty() && cleaned != "OLYMPUS DIGITAL CAMERA" && cleaned != "SONY DSC" {
-            out.caption = Some(cleaned);
         }
     }
 
@@ -706,8 +733,7 @@ pub fn scan_root_fast(
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_default();
-                    let fallback_date = DateTime::<Utc>::from_timestamp(file_mtime, 0)
-                        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S").to_string());
+                    let fallback_date = format_mtime_local(file_mtime);
                     insert_stmt.execute(params![
                         root_id,
                         folder_id,
@@ -965,8 +991,7 @@ where
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                let fallback_date = DateTime::<Utc>::from_timestamp(f.file_mtime, 0)
-                    .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S").to_string());
+                let fallback_date = format_mtime_local(f.file_mtime);
 
                 insert_stmt.execute(params![
                     root_id,

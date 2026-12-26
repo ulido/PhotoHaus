@@ -137,6 +137,7 @@ pub async fn scan_library(state: State<'_, AppState>) -> AppResult<ScanSummary> 
         if let Ok(ref outcome) = out {
             if !outcome.new_media_ids.is_empty() {
                 thumbs.prioritize(&outcome.new_media_ids);
+                thumbs.prioritize_dates(&outcome.new_media_ids);
             }
             for &mid in &outcome.removed_media_ids {
                 thumbs.invalidate_thumb(mid);
@@ -292,6 +293,7 @@ pub async fn get_album_items(state: State<'_, AppState>, album_id: i64) -> AppRe
         let items = db.get_album_items(album_id)?;
         let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
         thumbs.prioritize(&ids);
+        thumbs.prioritize_dates(&ids);
         Ok(items)
     })
     .await
@@ -363,6 +365,7 @@ pub async fn get_folder_items(
         let items = db.get_folder_items(folder_id, media_filter.as_deref(), sort.as_deref())?;
         let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
         thumbs.prioritize(&ids);
+        thumbs.prioritize_dates(&ids);
         Ok(items)
     })
     .await

@@ -2,11 +2,13 @@ use crate::db::media::MediaItemDto;
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::media::ffmpeg::{decode_heic_to_jpeg, extract_video_poster, probe_video};
-use crate::media::scanner::{is_heic, read_exif_metadata};
+use crate::media::scanner::{format_mtime_local, is_heic, read_exif_metadata};
+use crate::picasa::cxf_parser::ParsedCxf;
 use image::imageops::FilterType;
 use image::DynamicImage;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 const THUMB_MAX_EDGE: u32 = 420;
@@ -16,6 +18,7 @@ pub struct ThumbnailService {
     preview_dir: PathBuf,
     video_cache_dir: PathBuf,
     queue: Arc<(Mutex<VecDeque<i64>>, Condvar)>,
+    date_queue: Arc<(Mutex<VecDeque<i64>>, Condvar)>,
 }
 
 impl ThumbnailService {
@@ -32,6 +35,7 @@ impl ThumbnailService {
             preview_dir,
             video_cache_dir,
             queue: Arc::new((Mutex::new(VecDeque::new()), Condvar::new())),
+            date_queue: Arc::new((Mutex::new(VecDeque::new()), Condvar::new())),
         }
     }
 
@@ -64,6 +68,176 @@ impl ThumbnailService {
             }
             self.queue.1.notify_all();
         }
+    }
+
+    /// Pushes currently visible media IDs to the front of the lightweight capture-date
+    /// backfill queue so opened folders/albums immediately replace `file_mtime` with real EXIF/video dates.
+    pub fn prioritize_dates(&self, media_ids: &[i64]) {
+        if let Ok(mut q) = self.date_queue.0.lock() {
+            for &id in media_ids.iter().rev() {
+                if !q.contains(&id) {
+                    q.push_front(id);
+                }
+            }
+            self.date_queue.1.notify_all();
+        }
+    }
+
+    /// Backfills real EXIF / video / CXF capture timestamps for a single media item
+    /// (reads only file headers — never decodes pixels, never modifies original files).
+    /// Returns `Ok(true)` if `taken_at` was updated from embedded metadata.
+    pub fn backfill_capture_date(&self, db: &Database, media_id: i64) -> AppResult<bool> {
+        let Some((abs_str, media_type, file_mtime, date_source, cxf_json)) =
+            db.get_date_backfill_row(media_id)?
+        else {
+            return Ok(false);
+        };
+        if date_source != "mtime" {
+            return Ok(false);
+        }
+
+        let path = Path::new(&abs_str);
+        if !path.exists() {
+            // NAS offline -> leave as 'mtime' so we try again when online
+            return Ok(false);
+        }
+
+        if media_type == "video" {
+            let probe = probe_video(path);
+            let _ = db.update_media_dimensions(
+                media_id,
+                probe.width,
+                probe.height,
+                probe.duration_ms,
+            );
+            if let Some(ct) = probe.creation_time {
+                db.update_media_capture_date(media_id, Some(&ct), "video_meta")?;
+                return Ok(true);
+            }
+            let local_fallback = format_mtime_local(file_mtime);
+            db.update_media_capture_date(media_id, local_fallback.as_deref(), "mtime_verified")?;
+            return Ok(false);
+        }
+
+        let exif_data = read_exif_metadata(path);
+        if exif_data.taken_at.is_some() {
+            db.update_media_exif(
+                media_id,
+                exif_data.orientation,
+                exif_data.taken_at.as_deref(),
+                exif_data.caption.as_deref(),
+            )?;
+            return Ok(true);
+        }
+
+        // For Picasa collages without EXIF, derive date from sibling `.cxf` albumDate
+        if media_type == "collage" {
+            if let Some(json_str) = cxf_json.as_deref() {
+                if let Ok(cxf) = serde_json::from_str::<ParsedCxf>(json_str) {
+                    if let Some(date_iso) = cxf.album_date_iso {
+                        db.update_media_capture_date(media_id, Some(&date_iso), "cxf")?;
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+
+        // Genuinely no embedded timestamp -> normalize fallback to local timezone & mark verified
+        let local_fallback = format_mtime_local(file_mtime);
+        db.update_media_capture_date(media_id, local_fallback.as_deref(), "mtime_verified")?;
+        Ok(false)
+    }
+
+    /// Polite single background thread that gradually replaces placeholder `file_mtime` timestamps
+    /// with true EXIF / video / CXF capture dates (prioritizing opened folders/albums first).
+    pub fn start_date_backfill_worker<F>(
+        self: &Arc<Self>,
+        db: Arc<Database>,
+        shutdown: Arc<AtomicBool>,
+        mut on_batch_updated: F,
+    ) where
+        F: FnMut(usize) + Send + 'static,
+    {
+        let service = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("photohaus-date-backfill".into())
+            .spawn(move || {
+                // Short grace period at startup
+                for _ in 0..2 {
+                    if shutdown.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+
+                let mut updated_since_emit = 0usize;
+                let mut processed_since_emit = 0usize;
+
+                loop {
+                    if shutdown.load(Ordering::Relaxed) {
+                        return;
+                    }
+
+                    let next_id = {
+                        let (lock, cvar) = &*service.date_queue;
+                        let mut q = match lock.lock() {
+                            Ok(g) => g,
+                            Err(_) => return,
+                        };
+                        if let Some(id) = q.pop_front() {
+                            Some(id)
+                        } else {
+                            drop(q);
+                            if let Ok(pending) = db.next_unverified_date_ids(32) {
+                                if !pending.is_empty() {
+                                    if let Ok(mut q2) = lock.lock() {
+                                        let first = pending[0];
+                                        for &id in &pending[1..] {
+                                            if !q2.contains(&id) {
+                                                q2.push_back(id);
+                                            }
+                                        }
+                                        Some(first)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    if updated_since_emit > 0 {
+                                        on_batch_updated(updated_since_emit);
+                                        updated_since_emit = 0;
+                                        processed_since_emit = 0;
+                                    }
+                                    if let Ok(q3) = lock.lock() {
+                                        let _ = cvar.wait_timeout(
+                                            q3,
+                                            std::time::Duration::from_secs(10),
+                                        );
+                                    }
+                                    None
+                                }
+                            } else {
+                                std::thread::sleep(std::time::Duration::from_secs(5));
+                                None
+                            }
+                        }
+                    };
+
+                    if let Some(media_id) = next_id {
+                        if let Ok(updated) = service.backfill_capture_date(&db, media_id) {
+                            if updated {
+                                updated_since_emit += 1;
+                            }
+                        }
+                        processed_since_emit += 1;
+                        if updated_since_emit >= 25 || (updated_since_emit > 0 && processed_since_emit >= 50) {
+                            on_batch_updated(updated_since_emit);
+                            updated_since_emit = 0;
+                            processed_since_emit = 0;
+                        }
+                    }
+                }
+            })
+            .ok();
     }
 
     /// Spawns a conservative number of background workers (`min(cpus/2, 4)`)
@@ -179,6 +353,9 @@ impl ThumbnailService {
                 probe.height,
                 probe.duration_ms,
             );
+            if let Some(ct) = probe.creation_time {
+                let _ = db.update_media_capture_date(item.id, Some(&ct), "video_meta");
+            }
             let tmp_jpg = dest_webp.with_extension("poster.jpg");
             extract_video_poster(src_path, &tmp_jpg)?;
             let loaded = image::open(&tmp_jpg)

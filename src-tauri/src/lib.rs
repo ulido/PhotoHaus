@@ -77,6 +77,9 @@ pub fn run() {
     let scan_cancel_watch = Arc::clone(&scan_cancel);
     let scan_running_watch = Arc::clone(&scan_running);
     let shutdown_watch = Arc::clone(&shutdown);
+    let db_dates = Arc::clone(&db);
+    let thumbs_dates = Arc::clone(&thumbs);
+    let shutdown_dates = Arc::clone(&shutdown);
 
     let app_state = AppState {
         db: Arc::clone(&db),
@@ -96,6 +99,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .setup(move |app| {
+            // Polite background capture-date backfill (EXIF / video creation_time / CXF date)
+            let dates_handle = app.handle().clone();
+            thumbs_dates.start_date_backfill_worker(
+                db_dates,
+                shutdown_dates,
+                move |updated_count| {
+                    let _ = dates_handle.emit("library-dates-updated", updated_count);
+                },
+            );
+
             // Smart Live Watcher:
             // 1. After 4s startup grace period: runs ONE fast dir_mtime incremental scan across all roots.
             // 2. Every 30s thereafter: checks ONLY Pinned folders + top-level/newest folders (~10-25 stats = ~30ms)
@@ -130,6 +143,7 @@ pub fn run() {
                             {
                                 if !outcome.new_media_ids.is_empty() {
                                     thumbs_watch.prioritize(&outcome.new_media_ids);
+                                    thumbs_watch.prioritize_dates(&outcome.new_media_ids);
                                 }
                                 let _ = handle.emit(
                                     "library-updated",
@@ -174,6 +188,7 @@ pub fn run() {
                             {
                                 if !outcome.new_media_ids.is_empty() {
                                     thumbs_watch.prioritize(&outcome.new_media_ids);
+                                    thumbs_watch.prioritize_dates(&outcome.new_media_ids);
                                 }
                                 let _ = handle.emit(
                                     "library-updated",

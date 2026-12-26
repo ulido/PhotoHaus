@@ -500,12 +500,86 @@ impl Database {
             conn.execute(
                 "UPDATE media_items
                  SET exif_orientation = ?1,
-                     taken_at = COALESCE(?2, taken_at),
+                     taken_at = CASE
+                         WHEN date_source = 'user' THEN taken_at
+                         WHEN ?2 IS NOT NULL THEN ?2
+                         ELSE taken_at
+                     END,
+                     date_source = CASE
+                         WHEN date_source = 'user' THEN 'user'
+                         WHEN ?2 IS NOT NULL THEN 'exif'
+                         WHEN date_source = 'mtime' THEN 'mtime_verified'
+                         ELSE date_source
+                     END,
                      caption = CASE WHEN (caption = '' OR caption IS NULL) AND ?3 IS NOT NULL THEN ?3 ELSE caption END
                  WHERE id = ?4",
                 params![orientation, taken_at, caption, media_id],
             )?;
             Ok(())
+        })
+    }
+
+    pub fn update_media_capture_date(
+        &self,
+        media_id: i64,
+        taken_at: Option<&str>,
+        new_source: &str,
+    ) -> AppResult<bool> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE media_items
+                 SET taken_at = CASE
+                         WHEN date_source = 'user' THEN taken_at
+                         WHEN ?1 IS NOT NULL THEN ?1
+                         ELSE taken_at
+                     END,
+                     date_source = CASE
+                         WHEN date_source = 'user' THEN 'user'
+                         ELSE ?2
+                     END
+                 WHERE id = ?3 AND date_source != 'user'",
+                params![taken_at, new_source, media_id],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    pub fn next_unverified_date_ids(&self, limit: usize) -> AppResult<Vec<i64>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM media_items WHERE date_source = 'mtime' ORDER BY id DESC LIMIT ?1",
+            )?;
+            let ids = stmt
+                .query_map(params![limit as i64], |r| r.get(0))?
+                .collect::<Result<Vec<i64>, _>>()?;
+            Ok(ids)
+        })
+    }
+
+    pub fn get_date_backfill_row(
+        &self,
+        media_id: i64,
+    ) -> AppResult<Option<(String, String, i64, String, Option<String>)>> {
+        self.with_conn(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT r.path || '/' || m.rel_path, m.media_type, m.file_mtime, m.date_source, m.collage_source_json
+                     FROM media_items m
+                     JOIN library_roots r ON r.id = m.root_id
+                     WHERE m.id = ?1",
+                    params![media_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, Option<String>>(4)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            Ok(row)
         })
     }
 

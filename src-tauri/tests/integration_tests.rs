@@ -852,3 +852,72 @@ fn test_album_last_used_at_tracking_and_migration() {
     let b_reopened = listed3.iter().find(|a| a.id == alb_b.id).unwrap();
     assert_eq!(b_reopened.last_used_at, b_after_add.last_used_at);
 }
+
+#[test]
+fn test_capture_date_exif_backfill_video_parser_and_cxf_date() {
+    use photohaus_lib::media::ffmpeg::normalize_video_creation_time;
+    use photohaus_lib::media::thumbnails::ThumbnailService;
+
+    // 1. Video creation_time normalization (QuickTime offset, UTC, and bogus epoch filtering)
+    assert_eq!(
+        normalize_video_creation_time("2020-09-12T14:35:22+0200").as_deref(),
+        Some("2020-09-12T14:35:22")
+    );
+    assert_eq!(
+        normalize_video_creation_time("2020-09-12 14:35:22").as_deref(),
+        Some("2020-09-12T14:35:22")
+    );
+    assert!(normalize_video_creation_time("2020-09-12T12:35:22.000000Z").is_some());
+    assert_eq!(normalize_video_creation_time("1904-01-01T00:00:00Z"), None);
+
+    // 2. Build a JPEG with EXIF DateTimeOriginal = "2019:07:14 16:42:05" (different from today's file_mtime!)
+    let tmp = TempDir::new().unwrap();
+    let root_dir = tmp.path().join("Photos");
+    let raw_jpg = root_dir.join("raw.jpg");
+    make_test_jpeg(&raw_jpg, 120, 80, 100, 150, 200);
+    let bytes = std::fs::read(&raw_jpg).unwrap();
+
+    // Minimal TIFF with IFD0 -> DateTime (0x0132) pointing to ASCII "2019:07:14 16:42:05\0" (20 bytes) at offset 26
+    let dt_str = b"2019:07:14 16:42:05\0";
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"MM\x00\x2a\x00\x00\x00\x08"); // TIFF header (8 bytes)
+    tiff.extend_from_slice(&[0x00, 0x01]); // 1 IFD entry (offset 8..10)
+    // Tag 0x0132 (DateTime), Type 2 (ASCII), Count 20, Value offset = 26 (offset 10..22)
+    tiff.extend_from_slice(&[0x01, 0x32, 0x00, 0x02, 0x00, 0x00, 0x00, 20, 0x00, 0x00, 0x00, 26]);
+    tiff.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // next IFD = 0 (offset 22..26)
+    tiff.extend_from_slice(dt_str); // offset 26..46
+
+    let mut app1 = Vec::new();
+    app1.extend_from_slice(&[0xff, 0xe1]);
+    let seg_len = (6 + tiff.len() + 2) as u16;
+    app1.extend_from_slice(&seg_len.to_be_bytes());
+    app1.extend_from_slice(b"Exif\0\0");
+    app1.extend_from_slice(&tiff);
+
+    let exif_jpg = root_dir.join("vacation_exif.jpg");
+    let mut with_exif = Vec::new();
+    with_exif.extend_from_slice(&bytes[..2]);
+    with_exif.extend_from_slice(&app1);
+    with_exif.extend_from_slice(&bytes[2..]);
+    std::fs::write(&exif_jpg, with_exif).unwrap();
+    std::fs::remove_file(&raw_jpg).unwrap();
+
+    let db = Database::open(tmp.path().join("dates.db")).unwrap();
+    let root = db.add_or_get_root(&root_dir, None).unwrap();
+    scan_root_into_db(&db, root.id, &root_dir).unwrap();
+
+    let items_before = db.list_media_by_type(None).unwrap();
+    assert_eq!(items_before.len(), 1);
+    // Before backfill, fast scan stored file_mtime
+    assert_ne!(items_before[0].taken_at.as_deref(), Some("2019-07-14T16:42:05"));
+
+    // Backfill reads EXIF header without decoding pixels and updates taken_at!
+    let thumbs = ThumbnailService::new(tmp.path());
+    let updated = thumbs.backfill_capture_date(&db, items_before[0].id).unwrap();
+    assert!(updated);
+    let item_after = db.get_media_by_id(items_before[0].id).unwrap();
+    assert_eq!(item_after.taken_at.as_deref(), Some("2019-07-14T16:42:05"));
+
+    // Second call is a no-op since date_source is now 'exif'
+    assert!(!thumbs.backfill_capture_date(&db, items_before[0].id).unwrap());
+}
