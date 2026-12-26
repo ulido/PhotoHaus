@@ -170,7 +170,7 @@ impl Database {
                     m.id, m.root_id, m.folder_id, m.rel_path, m.filename, m.media_type,
                     m.file_size, m.width, m.height, m.duration_ms, COALESCE(m.user_taken_at, m.taken_at) AS effective_taken_at,
                     m.exif_orientation, m.user_rotation, m.caption, m.thumb_status,
-                    m.missing_on_disk, r.path, f.name, m.user_taken_at, ai.position
+                    m.missing_on_disk, r.path, f.name, m.user_taken_at, m.picasa_text_json, ai.position
                 FROM album_items ai
                 JOIN media_items m ON m.id = ai.media_id
                 JOIN library_roots r ON r.id = m.root_id

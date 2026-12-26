@@ -1046,3 +1046,63 @@ fn test_timeline_buckets_and_date_range_filter() {
         vec!["a.jpg", "b.jpg"]
     );
 }
+
+#[test]
+fn test_picasa_text_overlay_parsing_backfill_and_search() {
+    use photohaus_lib::picasa::importer::backfill_picasa_text_overlays_once;
+    use photohaus_lib::picasa::ini_parser::parse_picasa_text_value;
+
+    // 1. Parse documented Picasa 3 length-prefixed text=1;... entry
+    let raw = "1;136;11;sample text;Aharoni;0.279301,0.503929,0.033333,0.000000;v1,4294967295,4278190080,128.000000,1.000000,0.364486,0.878906,700,258,49152;;";
+    let parsed = parse_picasa_text_value(raw);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].text, "sample text");
+    assert_eq!(parsed[0].font_family, "Aharoni");
+    assert!((parsed[0].x - 0.279301).abs() < 1e-5);
+    assert!((parsed[0].y - 0.503929).abs() < 1e-5);
+    assert!(parsed[0].bold);
+    assert_eq!(parsed[0].fill_color, "rgba(255, 255, 255, 1.000)");
+    assert_eq!(parsed[0].outline_color.as_deref(), Some("rgba(0, 0, 0, 1.000)"));
+
+    // 2. Respect textactive=0 (hidden overlays) vs textactive=1 + one-time backfill on existing DB
+    let tmp = TempDir::new().unwrap();
+    let root_dir = tmp.path().join("Photos");
+    let collages_dir = root_dir.join("Collagen");
+    make_test_jpeg(&collages_dir.join("Lech_Collage.jpg"), 200, 150, 240, 240, 240);
+    make_test_jpeg(&collages_dir.join("Hidden_Text.jpg"), 200, 150, 240, 240, 240);
+
+    let db = Database::open(tmp.path().join("text_overlay.db")).unwrap();
+    let root = db.add_or_get_root(&root_dir, None).unwrap();
+    scan_root_into_db(&db, root.id, &root_dir).unwrap();
+
+    let lech_text = "Lech am Arlberg\\nSommer 2020";
+    let lech_block = format!(
+        "{};{lech_text};Arial;0.720000,0.220000,0.060000,0.000000;v1,4278190080,4294967295,48.000000,1.000000,0.2,0.2,700,0,0;",
+        lech_text.chars().count()
+    );
+    let ini_content = format!(
+        "[Lech_Collage.jpg]\ntext=1;{};{lech_block};\ntextactive=1\n\n[Hidden_Text.jpg]\ntext=1;{};{lech_block};\ntextactive=0\n",
+        lech_block.chars().count(),
+        lech_block.chars().count()
+    );
+    std::fs::write(collages_dir.join(".picasa.ini"), ini_content).unwrap();
+
+    // Run one-time backfill against existing DB (no re-import needed!)
+    let updated = backfill_picasa_text_overlays_once(&db).unwrap();
+    assert_eq!(updated, 1);
+
+    let items = db.list_media_by_type(None).unwrap();
+    let lech = items.iter().find(|i| i.filename == "Lech_Collage.jpg").unwrap();
+    let hidden = items.iter().find(|i| i.filename == "Hidden_Text.jpg").unwrap();
+    assert_eq!(lech.picasa_text_overlays.len(), 1);
+    assert_eq!(lech.picasa_text_overlays[0].text, "Lech am Arlberg\nSommer 2020");
+    assert!(hidden.picasa_text_overlays.is_empty());
+
+    // Text written on the collage is now searchable!
+    let search_hits = db.search_all("Arlberg", None).unwrap();
+    assert_eq!(search_hits.media.len(), 1);
+    assert_eq!(search_hits.media[0].filename, "Lech_Collage.jpg");
+
+    // Second backfill call is a no-op once migration setting is recorded
+    assert_eq!(backfill_picasa_text_overlays_once(&db).unwrap(), 0);
+}

@@ -33,6 +33,7 @@ import {
 import { api, formatDuration, formatTakenAt, thumbUrl } from "../../api";
 import { useI18n } from "../../i18n";
 import type { AlbumSummary, MediaItem } from "../../types";
+import { PicasaTextOverlayLayer } from "../common/PicasaTextOverlay";
 
 interface PhotoGridProps {
   items: MediaItem[];
@@ -133,14 +134,17 @@ function PhotoCardInner({
         style={{ height: Math.round(size * 0.78) }}
       >
         {!imgError ? (
-          <img
-            src={thumbUrl(item.id, item.userRotation)}
-            alt={item.caption || item.filename}
-            loading="lazy"
-            decoding="async"
-            onError={() => setImgError(true)}
-            className="h-full w-full object-cover"
-          />
+          <>
+            <img
+              src={thumbUrl(item.id, item.userRotation)}
+              alt={item.caption || item.filename}
+              loading="lazy"
+              decoding="async"
+              onError={() => setImgError(true)}
+              className="h-full w-full object-cover"
+            />
+            <PicasaTextOverlayLayer overlays={item.picasaTextOverlays} />
+          </>
         ) : (
           <div className="flex flex-col items-center justify-center p-3 text-center text-xs text-muted">
             {item.mediaType === "video" ? (

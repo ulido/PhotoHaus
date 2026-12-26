@@ -20,12 +20,29 @@ pub struct PicasaAlbumMeta {
     pub ordered_files: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PicasaTextOverlay {
+    pub text: String,
+    pub font_family: String,
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    pub angle_rad: f64,
+    pub fill_color: String,
+    pub outline_color: Option<String>,
+    pub bold: bool,
+    pub italic: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PicasaFileMeta {
     pub albums: Vec<String>,
     pub rotation: Option<i32>,
     pub caption: Option<String>,
     pub picasa_uid: Option<String>,
+    pub text_overlays: Vec<PicasaTextOverlay>,
+    pub text_active: Option<bool>,
 }
 
 /// Normalizes text to Unicode NFC (resolves macOS APFS NFD vs Windows NFC mismatches).

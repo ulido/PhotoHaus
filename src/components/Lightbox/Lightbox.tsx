@@ -18,6 +18,7 @@ import {
 import { formatTakenAt, fullImageUrl, thumbUrl, videoStreamUrl } from "../../api";
 import { useI18n } from "../../i18n";
 import type { MediaItem } from "../../types";
+import { PicasaTextOverlayLayer } from "../common/PicasaTextOverlay";
 
 interface LightboxProps {
   items: MediaItem[];
@@ -216,29 +217,36 @@ export function Lightbox({
             )}
           </div>
         ) : (
-          <img
-            key={`${item.id}-${item.userRotation}`}
-            src={
-              fullFallback
-                ? thumbUrl(item.id, item.userRotation)
-                : fullImageUrl(item.id)
-            }
-            alt={item.caption || item.filename}
-            onError={() => setFullFallback(true)}
-            onClick={() => setZoomed((z) => !z)}
+          <div
             style={{
-              imageOrientation: "from-image",
               transform:
                 !fullFallback && item.userRotation !== 0
                   ? `rotate(${item.userRotation}deg)`
                   : undefined,
             }}
-            className={`transition-transform duration-200 select-none ${
-              zoomed
-                ? "max-w-none cursor-zoom-out"
-                : "max-h-[72vh] max-w-[85vw] object-contain cursor-zoom-in"
-            }`}
-          />
+            className="relative inline-flex items-center justify-center transition-transform duration-200"
+          >
+            <img
+              key={`${item.id}-${item.userRotation}`}
+              src={
+                fullFallback
+                  ? thumbUrl(item.id, item.userRotation)
+                  : fullImageUrl(item.id)
+              }
+              alt={item.caption || item.filename}
+              onError={() => setFullFallback(true)}
+              onClick={() => setZoomed((z) => !z)}
+              style={{
+                imageOrientation: "from-image",
+              }}
+              className={`block select-none ${
+                zoomed
+                  ? "max-w-none cursor-zoom-out"
+                  : "max-h-[72vh] max-w-[85vw] object-contain cursor-zoom-in"
+              }`}
+            />
+            <PicasaTextOverlayLayer overlays={item.picasaTextOverlays} />
+          </div>
         )}
 
         {/* Big Next button */}

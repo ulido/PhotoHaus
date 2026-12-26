@@ -66,6 +66,19 @@ export interface FolderNode {
   coverRotation: number;
 }
 
+export interface PicasaTextOverlay {
+  text: string;
+  fontFamily: string;
+  x: number;
+  y: number;
+  size: number;
+  angleRad: number;
+  fillColor: string;
+  outlineColor: string | null;
+  bold: boolean;
+  italic: boolean;
+}
+
 export interface MediaItem {
   id: number;
   rootId: number;
@@ -86,6 +99,7 @@ export interface MediaItem {
   missingOnDisk: boolean;
   rootPath: string;
   folderName: string;
+  picasaTextOverlays: PicasaTextOverlay[];
   position: number | null;
 }
 

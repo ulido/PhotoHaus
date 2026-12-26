@@ -2,6 +2,7 @@ use crate::db::albums::AlbumSummary;
 use crate::db::undo::{record_undo_in_tx, UndoPayload};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use crate::picasa::PicasaTextOverlay;
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -28,6 +29,7 @@ pub struct MediaItemDto {
     pub missing_on_disk: bool,
     pub root_path: String,
     pub folder_name: String,
+    pub picasa_text_overlays: Vec<PicasaTextOverlay>,
     pub position: Option<i64>,
 }
 
@@ -57,13 +59,17 @@ impl MediaItemDto {
             root_path: row.get(16)?,
             folder_name: row.get(17)?,
             user_taken_at: row.get(18)?,
+            picasa_text_overlays: row
+                .get::<_, Option<String>>(19)?
+                .and_then(|s| serde_json::from_str::<Vec<PicasaTextOverlay>>(&s).ok())
+                .unwrap_or_default(),
             position: None,
         })
     }
 
     pub fn from_row_with_position(row: &Row<'_>) -> rusqlite::Result<Self> {
         let mut item = Self::from_row(row)?;
-        item.position = Some(row.get(19)?);
+        item.position = Some(row.get(20)?);
         Ok(item)
     }
 }
@@ -123,7 +129,7 @@ SELECT
     m.id, m.root_id, m.folder_id, m.rel_path, m.filename, m.media_type,
     m.file_size, m.width, m.height, m.duration_ms, COALESCE(m.user_taken_at, m.taken_at) AS effective_taken_at,
     m.exif_orientation, m.user_rotation, m.caption, m.thumb_status,
-    m.missing_on_disk, r.path, f.name, m.user_taken_at
+    m.missing_on_disk, r.path, f.name, m.user_taken_at, m.picasa_text_json
 FROM media_items m
 JOIN library_roots r ON r.id = m.root_id
 JOIN folders f ON f.id = m.folder_id
@@ -350,6 +356,7 @@ impl Database {
                 "LOWER(m.filename) LIKE ?1".to_string(),
                 "LOWER(m.caption) LIKE ?1".to_string(),
                 "LOWER(COALESCE(m.user_taken_at, m.taken_at, '')) LIKE ?1".to_string(),
+                "LOWER(COALESCE(m.picasa_text_json, '')) LIKE ?1".to_string(),
             ];
 
             if !matched_folder_ids.is_empty() {
@@ -455,6 +462,7 @@ impl Database {
                     LOWER(m.filename) LIKE ?1
                     OR LOWER(m.caption) LIKE ?1
                     OR LOWER(COALESCE(m.user_taken_at, m.taken_at, '')) LIKE ?1
+                    OR LOWER(COALESCE(m.picasa_text_json, '')) LIKE ?1
                 )
                 {filter_sql}
                 ORDER BY COALESCE(m.user_taken_at, m.taken_at, '') DESC, LOWER(m.filename) ASC

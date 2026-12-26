@@ -11,6 +11,7 @@ use crate::db::{default_app_data_dir, Database};
 use crate::media::protocol::handle_protocol_request;
 use crate::media::scanner::{scan_all_roots_fast, LibraryUpdatedEvent};
 use crate::media::thumbnails::ThumbnailService;
+use crate::picasa::importer::backfill_picasa_text_overlays_once;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
@@ -122,6 +123,15 @@ pub fn run() {
                             return;
                         }
                         std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+
+                    // One-time backfill of Picasa .picasa.ini text overlays on existing libraries
+                    if !shutdown_watch.load(Ordering::Relaxed) {
+                        if let Ok(updated_text) = backfill_picasa_text_overlays_once(&db_watch) {
+                            if updated_text > 0 {
+                                let _ = handle.emit("library-dates-updated", updated_text);
+                            }
+                        }
                     }
 
                     // Initial fast startup scan (skips unchanged folders!)

@@ -11,6 +11,7 @@ import {
 import { api, fullImageUrl, thumbUrl, videoStreamUrl } from "../../api";
 import { useI18n } from "../../i18n";
 import type { MediaItem } from "../../types";
+import { PicasaTextOverlayLayer } from "../common/PicasaTextOverlay";
 
 export interface PresentationConfig {
   title: string;
@@ -403,25 +404,32 @@ export function PresentationMode({
                 )}
               </div>
             ) : (
-              <img
-                src={
-                  fullFallback
-                    ? thumbUrl(item.id, item.userRotation)
-                    : fullImageUrl(item.id)
-                }
-                alt={item.caption || item.filename}
-                onError={() => setFullFallback(true)}
+              <div
                 style={{
-                  imageOrientation: "from-image",
-                  maxWidth: isQuarterTurn ? "100vh" : "100vw",
-                  maxHeight: isQuarterTurn ? "100vw" : "100vh",
                   transform:
                     !fullFallback && item.userRotation !== 0
                       ? `rotate(${item.userRotation}deg)`
                       : undefined,
                 }}
-                className="object-contain select-none"
-              />
+                className="relative inline-flex items-center justify-center"
+              >
+                <img
+                  src={
+                    fullFallback
+                      ? thumbUrl(item.id, item.userRotation)
+                      : fullImageUrl(item.id)
+                  }
+                  alt={item.caption || item.filename}
+                  onError={() => setFullFallback(true)}
+                  style={{
+                    imageOrientation: "from-image",
+                    maxWidth: isQuarterTurn ? "100vh" : "100vw",
+                    maxHeight: isQuarterTurn ? "100vw" : "100vh",
+                  }}
+                  className="block object-contain select-none"
+                />
+                <PicasaTextOverlayLayer overlays={item.picasaTextOverlays} />
+              </div>
             )}
 
             {/* Clean TV-style caption subtitle (only shown when photo actually has a caption) */}

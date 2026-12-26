@@ -613,6 +613,14 @@ where
                         params![uid, media_id],
                     )?;
                 }
+                if !fmeta.text_overlays.is_empty() {
+                    if let Ok(text_json) = serde_json::to_string(&fmeta.text_overlays) {
+                        tx.execute(
+                            "UPDATE media_items SET picasa_text_json = ?1 WHERE id = ?2",
+                            params![text_json, media_id],
+                        )?;
+                    }
+                }
             }
 
             if let Some(cap) = data.db3_captions.get(&f.filename_key) {
@@ -769,4 +777,115 @@ where
         unmatched_entries,
         warnings: data.warnings,
     })
+}
+
+/// One-time automatic backfill for already-imported libraries: checks catalogued folders
+/// for `.picasa.ini` / `picasa.ini` files and populates `media_items.picasa_text_json`
+/// without requiring a full re-import (strictly read-only on NAS files).
+pub fn backfill_picasa_text_overlays_once(db: &Database) -> AppResult<usize> {
+    if db
+        .get_setting("migration_backfill_picasa_text_v1")?
+        .as_deref()
+        == Some("1")
+    {
+        return Ok(0);
+    }
+
+    let roots = db.list_roots()?;
+    if roots.is_empty() {
+        return Ok(0);
+    }
+
+    let mut all_roots_online = true;
+    let mut updated_count = 0usize;
+
+    for root in &roots {
+        let root_path = PathBuf::from(&root.path);
+        if !root.online {
+            all_roots_online = false;
+            continue;
+        }
+
+        let folders: Vec<(i64, String)> = db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT id, rel_path FROM folders WHERE root_id = ?1")?;
+            let list = stmt
+                .query_map(params![root.id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(list)
+        })?;
+
+        for (fid, rel_dir) in folders {
+            let abs_dir = if rel_dir.is_empty() {
+                root_path.clone()
+            } else {
+                root_path.join(&rel_dir)
+            };
+            let ini_path = {
+                let dot = abs_dir.join(".picasa.ini");
+                if dot.exists() {
+                    Some(dot)
+                } else {
+                    let nodot = abs_dir.join("picasa.ini");
+                    if nodot.exists() {
+                        Some(nodot)
+                    } else {
+                        None
+                    }
+                }
+            };
+            let Some(ini_file) = ini_path else {
+                continue;
+            };
+            let Ok(parsed) = parse_picasa_ini_file(&ini_file) else {
+                continue;
+            };
+
+            let files_with_text: Vec<(String, String)> = parsed
+                .files
+                .into_iter()
+                .filter(|(_, meta)| !meta.text_overlays.is_empty())
+                .filter_map(|(fname_key, meta)| {
+                    serde_json::to_string(&meta.text_overlays)
+                        .ok()
+                        .map(|json| (fname_key, json))
+                })
+                .collect();
+
+            if files_with_text.is_empty() {
+                continue;
+            }
+
+            db.with_conn(|conn| {
+                let mut f_stmt = conn.prepare(
+                    "SELECT id, filename FROM media_items WHERE folder_id = ?1",
+                )?;
+                let db_items: HashMap<String, i64> = f_stmt
+                    .query_map(params![fid], |r| {
+                        Ok((normalize_key(&r.get::<_, String>(1)?), r.get::<_, i64>(0)?))
+                    })?
+                    .flatten()
+                    .collect();
+
+                let mut upd = conn.prepare(
+                    "UPDATE media_items SET picasa_text_json = ?1 WHERE id = ?2",
+                )?;
+                for (fname_key, json) in &files_with_text {
+                    if let Some(&mid) = db_items.get(fname_key) {
+                        upd.execute(params![json, mid])?;
+                        updated_count += 1;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+    }
+
+    if all_roots_online {
+        db.set_setting("migration_backfill_picasa_text_v1", "1")?;
+    }
+
+    Ok(updated_count)
 }

@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS media_items (
     caption TEXT NOT NULL DEFAULT '',
     picasa_uid TEXT,
     collage_source_json TEXT,
+    picasa_text_json TEXT,
     thumb_status TEXT NOT NULL DEFAULT 'pending' CHECK(thumb_status IN ('pending', 'ready', 'failed')),
     missing_on_disk INTEGER NOT NULL DEFAULT 0,
     UNIQUE(root_id, rel_path)
@@ -404,6 +405,17 @@ fn run_migrations(conn: &Connection) -> AppResult<()> {
     };
     if !has_user_taken_at {
         conn.execute("ALTER TABLE media_items ADD COLUMN user_taken_at TEXT", [])?;
+    }
+
+    let has_picasa_text: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(media_items)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        cols.iter().any(|c| c == "picasa_text_json")
+    };
+    if !has_picasa_text {
+        conn.execute("ALTER TABLE media_items ADD COLUMN picasa_text_json TEXT", [])?;
     }
 
     // One-time cleanup of 0-entry ghost Picasa albums imported from db3 folders/people in <=0.1.1
