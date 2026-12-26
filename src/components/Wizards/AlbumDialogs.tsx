@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { FolderPlus, Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { FolderPlus, Images, Plus, Search, X } from "lucide-react";
+import { thumbUrl } from "../../api";
 import { useI18n } from "../../i18n";
 import type { AlbumSummary } from "../../types";
 import { ModalDialog } from "../common/ModalDialog";
@@ -145,72 +146,175 @@ export function AddToAlbumModal({
   onCreateAndAdd,
 }: AddToAlbumModalProps) {
   const { t } = useI18n();
-  const [newName, setNewName] = useState("");
+  const [query, setQuery] = useState("");
 
   useEffect(() => {
-    if (open) setNewName("");
+    if (open) setQuery("");
   }, [open]);
+
+  const trimmed = query.trim();
+  const qLower = trimmed.toLowerCase();
+
+  const recentAlbums = useMemo(() => {
+    return [...albums]
+      .filter((a) => Boolean(a.lastUsedAt))
+      .sort((a, b) => (b.lastUsedAt ?? "").localeCompare(a.lastUsedAt ?? ""))
+      .slice(0, 5);
+  }, [albums]);
+
+  const recentIds = useMemo(
+    () => new Set(recentAlbums.map((a) => a.id)),
+    [recentAlbums]
+  );
+
+  const filteredAlbums = useMemo(() => {
+    if (!qLower) {
+      return albums.filter((a) => !recentIds.has(a.id));
+    }
+    return albums.filter(
+      (a) =>
+        a.name.toLowerCase().includes(qLower) ||
+        (a.albumDateDisplay ?? "").toLowerCase().includes(qLower) ||
+        a.description.toLowerCase().includes(qLower)
+    );
+  }, [albums, qLower, recentIds]);
+
+  const exactMatchExists = useMemo(
+    () => albums.some((a) => a.name.trim().toLowerCase() === qLower),
+    [albums, qLower]
+  );
+
+  const renderAlbumRow = (alb: AlbumSummary) => (
+    <li key={alb.id}>
+      <button
+        type="button"
+        onClick={() => void onPickAlbum(alb.id).then(onClose)}
+        className="w-full flex items-center gap-3 rounded-xl border border-line bg-canvas hover:bg-accent-soft px-3 py-2 text-left min-h-[56px] transition-colors"
+      >
+        <div className="h-11 w-11 rounded-lg overflow-hidden bg-subtle border border-line shrink-0 flex items-center justify-center">
+          {alb.coverMediaId ? (
+            <img
+              src={thumbUrl(alb.coverMediaId, alb.coverRotation)}
+              alt=""
+              loading="lazy"
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <Images className="w-5 h-5 text-muted" aria-hidden="true" />
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="font-semibold text-sm text-ink truncate">
+            {alb.name}
+          </div>
+          <div className="text-xs text-muted mt-0.5 flex items-center gap-1.5">
+            {alb.albumDateDisplay && (
+              <span className="truncate">{alb.albumDateDisplay}</span>
+            )}
+            <span className="tabular-nums shrink-0">
+              {alb.albumDateDisplay ? "• " : ""}
+              {t.itemsCount(alb.itemCount)}
+            </span>
+          </div>
+        </div>
+        <FolderPlus className="w-5 h-5 text-accent shrink-0" aria-hidden="true" />
+      </button>
+    </li>
+  );
 
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
       title={`${t.addToAlbumTitle} (${t.itemsCount(count)})`}
-      widthClass="w-[500px]"
+      widthClass="w-[540px]"
     >
       <div className="space-y-4">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!newName.trim()) return;
-            void onCreateAndAdd(newName.trim()).then(onClose);
-          }}
-          className="flex gap-2"
-        >
-          <label htmlFor="quick-new-album" className="visually-hidden">
-            {t.albumNameLabel}
+        {/* Unified live search & quick-create input */}
+        <div className="relative">
+          <label htmlFor="album-picker-search" className="visually-hidden">
+            {t.albumSearchLabel}
           </label>
-          <input
-            id="quick-new-album"
-            type="text"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder={t.newAlbum + "..."}
-            className="flex-1 min-h-[44px] rounded-xl border border-line bg-canvas px-3.5 py-2 text-base text-ink"
+          <Search
+            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-muted"
+            aria-hidden="true"
           />
-          <button
-            type="submit"
-            disabled={!newName.trim()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-50 px-4 py-2 text-sm font-semibold text-white min-h-[44px]"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            <span>{t.create}</span>
-          </button>
-        </form>
+          <input
+            id="album-picker-search"
+            type="search"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && trimmed) {
+                e.preventDefault();
+                if (filteredAlbums.length === 1) {
+                  void onPickAlbum(filteredAlbums[0].id).then(onClose);
+                } else if (!exactMatchExists) {
+                  void onCreateAndAdd(trimmed).then(onClose);
+                }
+              }
+            }}
+            placeholder={t.albumSearchPlaceholder}
+            className="w-full min-h-[46px] rounded-xl border border-line bg-canvas pl-11 pr-10 py-2 text-base text-ink placeholder:text-muted"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label={t.clearSelection}
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted hover:text-ink hover:bg-subtle"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
 
-        {albums.length > 0 && (
-          <ul role="list" className="max-h-[320px] overflow-y-auto space-y-1.5 pr-1">
-            {albums.map((alb) => (
-              <li key={alb.id}>
-                <button
-                  type="button"
-                  onClick={() => void onPickAlbum(alb.id).then(onClose)}
-                  className="w-full flex items-center justify-between gap-3 rounded-xl border border-line bg-canvas hover:bg-accent-soft px-4 py-3 text-left min-h-[48px] transition-colors"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <FolderPlus className="w-5 h-5 text-accent shrink-0" aria-hidden="true" />
-                    <span className="font-semibold text-sm text-ink truncate">
-                      {alb.name}
-                    </span>
-                  </div>
-                  <span className="text-xs text-muted shrink-0">
-                    {t.itemsCount(alb.itemCount)}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+        {/* Create new album button whenever user typed a new name */}
+        {trimmed.length > 0 && !exactMatchExists && (
+          <button
+            type="button"
+            onClick={() => void onCreateAndAdd(trimmed).then(onClose)}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-accent hover:bg-accent-hover px-4 py-3 text-sm font-semibold text-white min-h-[46px] shadow-sm"
+          >
+            <Plus className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t.createAlbumAndAdd(trimmed)}</span>
+          </button>
         )}
+
+        <div className="max-h-[380px] overflow-y-auto space-y-4 pr-1">
+          {/* Recently Used section (shown when not actively searching) */}
+          {!qLower && recentAlbums.length > 0 && (
+            <section className="space-y-1.5">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-muted px-1 m-0">
+                {t.recentAlbums}
+              </h2>
+              <ul role="list" className="space-y-1.5">
+                {recentAlbums.map(renderAlbumRow)}
+              </ul>
+            </section>
+          )}
+
+          {/* All / Filtered Albums */}
+          {filteredAlbums.length > 0 ? (
+            <section className="space-y-1.5">
+              {!qLower && recentAlbums.length > 0 && (
+                <h2 className="text-xs font-bold uppercase tracking-wider text-muted px-1 m-0">
+                  {t.allAlbums}
+                </h2>
+              )}
+              <ul role="list" className="space-y-1.5">
+                {filteredAlbums.map(renderAlbumRow)}
+              </ul>
+            </section>
+          ) : (
+            qLower && (
+              <p className="text-sm text-muted text-center py-4 m-0">
+                {t.noMatchingAlbums}
+              </p>
+            )
+          )}
+        </div>
       </div>
     </ModalDialog>
   );

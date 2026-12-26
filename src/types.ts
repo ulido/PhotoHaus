@@ -50,6 +50,7 @@ export interface AlbumSummary {
   picasaUid: string | null;
   createdAt: string;
   updatedAt: string;
+  lastUsedAt: string | null;
 }
 
 export interface FolderNode {

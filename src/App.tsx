@@ -3,10 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
   ArrowDownUp,
+  Check,
   Download,
   Edit3,
   FolderOpen,
   HardDriveUpload,
+  ImagePlus,
   Import,
   Pin,
   RefreshCw,
@@ -108,6 +110,8 @@ function PhotoHausWorkspace({
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
   const [items, setItems] = useState<MediaItem[]>([]);
   const loadSeqRef = useRef(0);
+  const albumSortRef = useRef(settings.albumSort);
+  albumSortRef.current = settings.albumSort;
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [lastSelectedId, setLastSelectedId] = useState<number | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -134,6 +138,13 @@ function PhotoHausWorkspace({
   );
   const [addToAlbumMediaIds, setAddToAlbumMediaIds] = useState<number[] | null>(
     null
+  );
+  // Reverse workflow (Option 3): picking photos directly for an open album
+  const [pickingForAlbum, setPickingForAlbum] = useState<AlbumSummary | null>(
+    null
+  );
+  const [alreadyInAlbumIds, setAlreadyInAlbumIds] = useState<Set<number>>(
+    new Set()
   );
 
   const notify = useCallback((msg: string) => {
@@ -172,13 +183,23 @@ function PhotoHausWorkspace({
   const selectViewAndPersist = useCallback(
     (v: ActiveView) => {
       setSearchQuery("");
+      // Clicking the target album itself exits Pick Mode cleanly
+      if (
+        pickingForAlbum &&
+        v.kind === "album" &&
+        v.albumId === pickingForAlbum.id
+      ) {
+        setPickingForAlbum(null);
+        setAlreadyInAlbumIds(new Set());
+        setSelectedIds(new Set());
+      }
       setActiveView(v);
       const serialized = serializeView(v);
       if (serialized && serialized !== settings.lastView) {
         void onSettingsChanged({ ...settings, lastView: serialized });
       }
     },
-    [settings, onSettingsChanged]
+    [pickingForAlbum, settings, onSettingsChanged]
   );
 
   // Debounce search input (300ms) and require >= 2 characters so typing a single letter never triggers a 90k scan
@@ -222,6 +243,8 @@ function PhotoHausWorkspace({
             loaded = filterParam
               ? allAlbumItems.filter((i) => i.mediaType === filterParam)
               : allAlbumItems;
+            // Refresh album metadata so lastUsedAt stays up-to-date for Quick Add
+            void api.listAlbums(albumSortRef.current).then(setAlbums).catch(() => {});
             break;
           }
           case "folder":
@@ -291,7 +314,19 @@ function PhotoHausWorkspace({
     return folders.find((f) => f.id === activeView.folderId) ?? null;
   }, [activeView, folders]);
 
+  // Most recently used/viewed album (excluding current album when inside it) for 1-click Quick Add
+  const quickTargetAlbum = useMemo(() => {
+    const excludeId = currentAlbum?.id ?? null;
+    return (
+      [...albums]
+        .filter((a) => Boolean(a.lastUsedAt) && a.id !== excludeId)
+        .sort((a, b) => (b.lastUsedAt ?? "").localeCompare(a.lastUsedAt ?? ""))[0] ??
+      null
+    );
+  }, [albums, currentAlbum?.id]);
+
   const canReorderHere =
+    !pickingForAlbum &&
     activeView?.kind === "album" &&
     mediaFilter === "all" &&
     debouncedSearch.length === 0;
@@ -310,6 +345,7 @@ function PhotoHausWorkspace({
   };
 
   const handleToggleSelect = (id: number, _multi: boolean, range: boolean) => {
+    if (pickingForAlbum && alreadyInAlbumIds.has(id)) return;
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (range && lastSelectedId != null) {
@@ -318,7 +354,10 @@ function PhotoHausWorkspace({
         if (a >= 0 && b >= 0) {
           const [start, end] = a < b ? [a, b] : [b, a];
           for (let i = start; i <= end; i++) {
-            next.add(items[i].id);
+            const candidateId = items[i].id;
+            if (!pickingForAlbum || !alreadyInAlbumIds.has(candidateId)) {
+              next.add(candidateId);
+            }
           }
           return next;
         }
@@ -403,6 +442,69 @@ function PhotoHausWorkspace({
         ? t.statusFolderPinned(folder.name)
         : t.statusFolderUnpinned(folder.name)
     );
+  };
+
+  const handleStartPickForAlbum = async (album: AlbumSummary) => {
+    const existing = await api.getAlbumItems(album.id);
+    setAlreadyInAlbumIds(new Set(existing.map((i) => i.id)));
+    setPickingForAlbum(album);
+    setSelectedIds(new Set());
+    // Switch sidebar to Folders and jump straight to the first pinned folder (e.g. iPhone sync) or newest photo folder
+    if (settings.sidebarTab !== "folders") {
+      void onSettingsChanged({ ...settings, sidebarTab: "folders" });
+    }
+    const pinned = folders.find((f) => f.pinned);
+    const newest = folders
+      .filter((f) => f.directCount > 0)
+      .sort((a, b) => (b.newestTakenAt ?? "").localeCompare(a.newestTakenAt ?? ""))[0];
+    const targetFolder = pinned ?? newest;
+    if (targetFolder) {
+      setSearchQuery("");
+      setActiveView({ kind: "folder", folderId: targetFolder.id });
+    }
+  };
+
+  const handleConfirmPickedPhotos = async (finishAfter: boolean) => {
+    if (!pickingForAlbum) return;
+    const targetAlbum = pickingForAlbum;
+    const idsToAdd = Array.from(selectedIds).filter(
+      (id) => !alreadyInAlbumIds.has(id)
+    );
+    if (idsToAdd.length > 0) {
+      const added = await api.addItemsToAlbum(targetAlbum.id, idsToAdd);
+      setAlreadyInAlbumIds((prev) => {
+        const next = new Set(prev);
+        for (const id of idsToAdd) next.add(id);
+        return next;
+      });
+      setSelectedIds(new Set());
+      await refreshSidebarAndStatus();
+      notify(t.statusAddedToAlbum(added, targetAlbum.name));
+    }
+    if (finishAfter) {
+      setPickingForAlbum(null);
+      setAlreadyInAlbumIds(new Set());
+      setSelectedIds(new Set());
+      const serialized = serializeView({ kind: "album", albumId: targetAlbum.id });
+      setSearchQuery("");
+      setActiveView({ kind: "album", albumId: targetAlbum.id });
+      if (settings.sidebarTab !== "albums" || serialized !== settings.lastView) {
+        void onSettingsChanged({
+          ...settings,
+          sidebarTab: "albums",
+          lastView: serialized ?? settings.lastView,
+        });
+      }
+    }
+  };
+
+  const handleQuickAddSelectedToAlbum = async (album: AlbumSummary) => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    const added = await api.addItemsToAlbum(album.id, ids);
+    setSelectedIds(new Set());
+    await refreshSidebarAndStatus();
+    notify(t.statusAddedToAlbum(added, album.name));
   };
 
   const handleQuickAddDirectFolder = async () => {
@@ -506,6 +608,39 @@ function PhotoHausWorkspace({
               className="rounded-lg px-3 py-1.5 font-medium hover:bg-white/60 min-h-[36px]"
             >
               {t.later}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pick Mode Sticky Banner (Reverse Workflow: adding photos directly into an album) */}
+      {pickingForAlbum && (
+        <div
+          role="region"
+          aria-label={t.addPhotosToAlbum}
+          className="flex flex-wrap items-center justify-between gap-3 bg-accent text-white px-5 py-3 shadow-md shrink-0"
+        >
+          <div className="flex items-center gap-2.5 text-base font-semibold">
+            <ImagePlus className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>{t.pickModeBanner(pickingForAlbum.name)}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleConfirmPickedPhotos(false)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white text-accent hover:bg-blue-50 px-4 py-2 text-sm font-bold min-h-[40px] shadow-sm"
+              >
+                <Check className="w-4 h-4 stroke-[3]" aria-hidden="true" />
+                <span>{t.pickModeConfirm(selectedIds.size)}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleConfirmPickedPhotos(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/40 bg-white/15 hover:bg-white/25 px-4 py-2 text-sm font-semibold text-white min-h-[40px]"
+            >
+              <span>{t.pickModeDone}</span>
             </button>
           </div>
         </div>
@@ -655,12 +790,20 @@ function PhotoHausWorkspace({
                   </div>
                 )}
 
-                {currentAlbum && (
+                {currentAlbum && !pickingForAlbum && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setExportAlbum(currentAlbum)}
+                      onClick={() => void handleStartPickForAlbum(currentAlbum)}
                       className="inline-flex items-center gap-2 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2.5 text-sm font-semibold text-white shadow-sm min-h-[42px]"
+                    >
+                      <ImagePlus className="w-4 h-4" aria-hidden="true" />
+                      <span>{t.addPhotosToAlbum}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExportAlbum(currentAlbum)}
+                      className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface hover:bg-subtle px-4 py-2.5 text-sm font-semibold text-ink min-h-[42px]"
                     >
                       <HardDriveUpload className="w-4 h-4" aria-hidden="true" />
                       <span>{t.exportAlbum}</span>
@@ -699,10 +842,24 @@ function PhotoHausWorkspace({
                 selectedIds={selectedIds}
                 onToggleSelect={handleToggleSelect}
                 onClearSelection={() => setSelectedIds(new Set())}
-                onSelectAll={() => setSelectedIds(new Set(items.map((i) => i.id)))}
+                onSelectAll={() =>
+                  setSelectedIds(
+                    new Set(
+                      items
+                        .map((i) => i.id)
+                        .filter(
+                          (id) => !pickingForAlbum || !alreadyInAlbumIds.has(id)
+                        )
+                    )
+                  )
+                }
                 onOpenLightbox={(idx) => setLightboxIndex(idx)}
                 onAddSelectedToAlbum={() =>
                   setAddToAlbumMediaIds(Array.from(selectedIds))
+                }
+                quickTargetAlbum={quickTargetAlbum}
+                onQuickAddSelectedToAlbum={(alb) =>
+                  void handleQuickAddSelectedToAlbum(alb)
                 }
                 onRemoveSelectedFromAlbum={
                   activeView?.kind === "album"
@@ -710,6 +867,8 @@ function PhotoHausWorkspace({
                     : undefined
                 }
                 onRotateSelected={() => void handleRotateSelected()}
+                pickMode={Boolean(pickingForAlbum)}
+                alreadyInAlbumIds={alreadyInAlbumIds}
               />
             </>
           )}

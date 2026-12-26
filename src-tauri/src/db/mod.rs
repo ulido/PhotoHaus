@@ -118,7 +118,8 @@ CREATE TABLE IF NOT EXISTS albums (
     cover_media_id INTEGER REFERENCES media_items(id) ON DELETE SET NULL,
     picasa_uid TEXT UNIQUE,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    last_used_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS album_items (
@@ -365,6 +366,17 @@ fn run_migrations(conn: &Connection) -> AppResult<()> {
             "ALTER TABLE folders ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
+    }
+
+    let has_last_used: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(albums)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        cols.iter().any(|c| c == "last_used_at")
+    };
+    if !has_last_used {
+        conn.execute("ALTER TABLE albums ADD COLUMN last_used_at TEXT", [])?;
     }
 
     // One-time cleanup of 0-entry ghost Picasa albums imported from db3 folders/people in <=0.1.1

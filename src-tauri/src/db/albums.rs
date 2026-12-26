@@ -20,6 +20,7 @@ pub struct AlbumSummary {
     pub picasa_uid: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub last_used_at: Option<String>,
 }
 
 impl Database {
@@ -44,7 +45,8 @@ impl Database {
                     (SELECT COUNT(*) FROM album_items ai WHERE ai.album_id = a.id) AS item_count,
                     a.picasa_uid,
                     a.created_at,
-                    a.updated_at
+                    a.updated_at,
+                    a.last_used_at
                 FROM albums a
                 ORDER BY {order_sql}
                 "#
@@ -65,6 +67,7 @@ impl Database {
                         picasa_uid: row.get(7)?,
                         created_at: row.get(8)?,
                         updated_at: row.get(9)?,
+                        last_used_at: row.get(10)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -108,9 +111,9 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         let id = self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO albums (name, description, album_date, album_date_display, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![trimmed, description.trim(), album_date, album_date_display, now, now],
+                "INSERT INTO albums (name, description, album_date, album_date_display, created_at, updated_at, last_used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![trimmed, description.trim(), album_date, album_date_display, now, now, now],
             )?;
             Ok(conn.last_insert_rowid())
         })?;
@@ -155,7 +158,12 @@ impl Database {
     }
 
     pub fn get_album_items(&self, album_id: i64) -> AppResult<Vec<MediaItemDto>> {
+        let now = Utc::now().to_rfc3339();
         self.with_conn(|conn| {
+            let _ = conn.execute(
+                "UPDATE albums SET last_used_at = ?1 WHERE id = ?2",
+                params![now, album_id],
+            );
             let mut stmt = conn.prepare(
                 r#"
                 SELECT
@@ -295,7 +303,7 @@ impl Database {
 
             if added > 0 {
                 tx.execute(
-                    "UPDATE albums SET updated_at = ?1 WHERE id = ?2",
+                    "UPDATE albums SET updated_at = ?1, last_used_at = ?1 WHERE id = ?2",
                     params![now, album_id],
                 )?;
                 record_undo_in_tx(

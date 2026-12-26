@@ -165,4 +165,19 @@ export const en: Translations = {
   statusLiveNewFiles: (n: number) =>
     n === 1 ? "1 new photo found automatically." : `${n} new photos found automatically.`,
   settingsDeepScan: "Deep Verify",
+  recentAlbums: "Recently Used",
+  allAlbums: "All Albums",
+  albumSearchPlaceholder: "Search album or type a new name...",
+  albumSearchLabel: "Search or create album",
+  createAlbumAndAdd: (name: string) => `Create new album "${name}" & add`,
+  noMatchingAlbums: "No matching album found.",
+  quickAddToAlbum: (name: string) => `Add to "${name}"`,
+  otherAlbum: "Other Album...",
+  addPhotosToAlbum: "Add Photos",
+  pickModeBanner: (name: string) =>
+    `Picking photos for "${name}" — simply click any photos to select them`,
+  pickModeConfirm: (n: number) =>
+    n === 1 ? "Add 1 Photo" : `Add ${n} Photos`,
+  pickModeDone: "Done",
+  alreadyInAlbumBadge: "In Album",
 };

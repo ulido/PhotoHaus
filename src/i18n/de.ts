@@ -163,6 +163,21 @@ export const de = {
   statusLiveNewFiles: (n: number) =>
     n === 1 ? "1 neues Foto automatisch gefunden." : `${n} neue Fotos automatisch gefunden.`,
   settingsDeepScan: "Vollständige Prüfung",
+  recentAlbums: "Zuletzt verwendet",
+  allAlbums: "Alle Alben",
+  albumSearchPlaceholder: "Album suchen oder neuen Namen eingeben...",
+  albumSearchLabel: "Album suchen oder erstellen",
+  createAlbumAndAdd: (name: string) => `Neues Album „${name}“ erstellen & hinzufügen`,
+  noMatchingAlbums: "Kein passendes Album gefunden.",
+  quickAddToAlbum: (name: string) => `Zu „${name}“`,
+  otherAlbum: "Anderes Album...",
+  addPhotosToAlbum: "Fotos hinzufügen",
+  pickModeBanner: (name: string) =>
+    `Fotos für „${name}“ auswählen — einfach auf die gewünschten Fotos klicken`,
+  pickModeConfirm: (n: number) =>
+    n === 1 ? "1 Foto hinzufügen" : `${n} Fotos hinzufügen`,
+  pickModeDone: "Fertig",
+  alreadyInAlbumBadge: "Im Album",
 };
 
 export type Translations = typeof de;

@@ -779,3 +779,76 @@ fn test_exif_orientation_baked_into_thumbnails_and_heic_migration() {
         );
     }
 }
+
+#[test]
+fn test_album_last_used_at_tracking_and_migration() {
+    let tmp = TempDir::new().unwrap();
+    let root_dir = tmp.path().join("Photos");
+    make_test_jpeg(&root_dir.join("IMG_1.jpg"), 80, 80, 100, 120, 140);
+    make_test_jpeg(&root_dir.join("IMG_2.jpg"), 80, 80, 140, 120, 100);
+
+    let db_path = tmp.path().join("recent_albums.db");
+    let db = Database::open(&db_path).unwrap();
+    let root = db.add_or_get_root(&root_dir, None).unwrap();
+    scan_root_into_db(&db, root.id, &root_dir).unwrap();
+    let items = db.list_media_by_type(None).unwrap();
+
+    // 1. Creating an album sets last_used_at immediately
+    let alb_a = db.create_album("Album A", "", None, None).unwrap();
+    assert!(
+        alb_a.last_used_at.is_some(),
+        "Newly created album must have last_used_at populated"
+    );
+
+    let alb_b = db.create_album("Album B", "", None, None).unwrap();
+    assert!(alb_b.last_used_at.is_some());
+
+    // Force an older timestamp on Album A so updates are deterministic without sleeping
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE albums SET last_used_at = '2020-01-01T00:00:00Z' WHERE id = ?1",
+            rusqlite::params![alb_a.id],
+        )?;
+        conn.execute(
+            "UPDATE albums SET last_used_at = '2020-01-02T00:00:00Z' WHERE id = ?1",
+            rusqlite::params![alb_b.id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    // 2. Opening Album A bumps its last_used_at ahead of Album B
+    let _ = db.get_album_items(alb_a.id).unwrap();
+    let listed = db.list_albums("name_asc").unwrap();
+    let a_after_view = listed.iter().find(|a| a.id == alb_a.id).unwrap();
+    let b_after_view = listed.iter().find(|a| a.id == alb_b.id).unwrap();
+    assert!(
+        a_after_view.last_used_at > b_after_view.last_used_at,
+        "Viewing Album A must update last_used_at"
+    );
+
+    // 3. Adding photos to Album B bumps its last_used_at ahead of Album A
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE albums SET last_used_at = '2020-01-03T00:00:00Z' WHERE id = ?1",
+            rusqlite::params![alb_a.id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    db.add_items_to_album(alb_b.id, &[items[0].id]).unwrap();
+    let listed2 = db.list_albums("name_asc").unwrap();
+    let a_after_add = listed2.iter().find(|a| a.id == alb_a.id).unwrap();
+    let b_after_add = listed2.iter().find(|a| a.id == alb_b.id).unwrap();
+    assert!(
+        b_after_add.last_used_at > a_after_add.last_used_at,
+        "Adding photos to Album B must update last_used_at"
+    );
+
+    // 4. Reopening existing DB keeps migration idempotent and preserves last_used_at
+    drop(db);
+    let reopened = Database::open(&db_path).unwrap();
+    let listed3 = reopened.list_albums("name_asc").unwrap();
+    let b_reopened = listed3.iter().find(|a| a.id == alb_b.id).unwrap();
+    assert_eq!(b_reopened.last_used_at, b_after_add.last_used_at);
+}

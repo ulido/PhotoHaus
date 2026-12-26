@@ -19,18 +19,20 @@ import { CSS } from "@dnd-kit/utilities";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Check,
+  CheckCircle2,
   Film,
   FolderPlus,
   GripVertical,
   Layers,
   Play,
+  Plus,
   RotateCw,
   Trash2,
   X,
 } from "lucide-react";
 import { api, formatDuration, thumbUrl } from "../../api";
 import { useI18n } from "../../i18n";
-import type { MediaItem } from "../../types";
+import type { AlbumSummary, MediaItem } from "../../types";
 
 interface PhotoGridProps {
   items: MediaItem[];
@@ -44,8 +46,12 @@ interface PhotoGridProps {
   onSelectAll: () => void;
   onOpenLightbox: (index: number) => void;
   onAddSelectedToAlbum: () => void;
+  quickTargetAlbum?: AlbumSummary | null;
+  onQuickAddSelectedToAlbum?: (album: AlbumSummary) => void;
   onRemoveSelectedFromAlbum?: () => void;
   onRotateSelected: () => void;
+  pickMode?: boolean;
+  alreadyInAlbumIds?: Set<number>;
 }
 
 interface PhotoCardProps {
@@ -54,6 +60,8 @@ interface PhotoCardProps {
   size: number;
   selected: boolean;
   reorderable: boolean;
+  pickMode?: boolean;
+  alreadyInAlbum?: boolean;
   onToggleSelect: (e: React.MouseEvent) => void;
   onOpen: () => void;
 }
@@ -63,6 +71,8 @@ function PhotoCardInner({
   size,
   selected,
   reorderable,
+  pickMode = false,
+  alreadyInAlbum = false,
   onToggleSelect,
   onOpen,
   dragHandleProps,
@@ -72,28 +82,54 @@ function PhotoCardInner({
   const { t } = useI18n();
   const [imgError, setImgError] = useState(false);
 
+  const handleCardActivate = (e: React.MouseEvent) => {
+    if (pickMode) {
+      if (!alreadyInAlbum) {
+        onToggleSelect(e);
+      }
+      return;
+    }
+    onOpen();
+  };
+
   return (
     <div
       style={{ width: size }}
       className={`group relative flex flex-col rounded-xl overflow-hidden bg-surface border-2 transition-shadow select-none ${
-        selected
-          ? "border-accent ring-2 ring-accent/30 shadow-md"
-          : "border-line hover:border-accent/60 hover:shadow-md"
+        alreadyInAlbum
+          ? "border-emerald-500/70 opacity-80"
+          : selected
+            ? "border-accent ring-2 ring-accent/30 shadow-md"
+            : "border-line hover:border-accent/60 hover:shadow-md"
       }`}
     >
       {/* Thumbnail surface */}
       <div
         role="button"
         tabIndex={0}
-        onClick={onOpen}
+        onClick={handleCardActivate}
         onKeyDown={(e) => {
-          if (e.key === "Enter") onOpen();
+          if (e.key === "Enter") {
+            if (pickMode && !alreadyInAlbum) {
+              onToggleSelect(e as unknown as React.MouseEvent);
+            } else if (!pickMode) {
+              onOpen();
+            }
+          }
         }}
         onKeyUp={(e) => {
-          if (e.key === " ") onOpen();
+          if (e.key === " ") {
+            if (pickMode && !alreadyInAlbum) {
+              onToggleSelect(e as unknown as React.MouseEvent);
+            } else if (!pickMode) {
+              onOpen();
+            }
+          }
         }}
         aria-label={item.caption || item.filename}
-        className="relative w-full bg-subtle overflow-hidden cursor-pointer flex items-center justify-center"
+        className={`relative w-full bg-subtle overflow-hidden flex items-center justify-center ${
+          alreadyInAlbum ? "cursor-default" : "cursor-pointer"
+        }`}
         style={{ height: Math.round(size * 0.78) }}
       >
         {!imgError ? (
@@ -116,23 +152,32 @@ function PhotoCardInner({
           </div>
         )}
 
-        {/* Selection checkbox (always visible when selected, obvious on hover) */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleSelect(e);
-          }}
-          aria-pressed={selected}
-          aria-label={`${item.filename}`}
-          className={`absolute top-2 left-2 h-8 w-8 rounded-lg flex items-center justify-center border-2 transition-opacity ${
-            selected
-              ? "bg-accent border-white text-white opacity-100 shadow"
-              : "bg-black/45 border-white/90 text-white opacity-0 group-hover:opacity-100 focus:opacity-100"
-          }`}
-        >
-          {selected && <Check className="w-4 h-4 stroke-[3]" aria-hidden="true" />}
-        </button>
+        {/* Already in album badge (Pick Mode) OR Selection checkbox */}
+        {alreadyInAlbum ? (
+          <div className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-lg bg-emerald-600/95 px-2.5 py-1 text-xs font-bold text-white shadow">
+            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t.alreadyInAlbumBadge}</span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect(e);
+            }}
+            aria-pressed={selected}
+            aria-label={`${item.filename}`}
+            className={`absolute top-2 left-2 h-8 w-8 rounded-lg flex items-center justify-center border-2 transition-opacity ${
+              selected
+                ? "bg-accent border-white text-white opacity-100 shadow"
+                : pickMode
+                  ? "bg-black/40 border-white/95 text-white opacity-95"
+                  : "bg-black/45 border-white/90 text-white opacity-0 group-hover:opacity-100 focus:opacity-100"
+            }`}
+          >
+            {selected && <Check className="w-4 h-4 stroke-[3]" aria-hidden="true" />}
+          </button>
+        )}
 
         {/* Drag indicator badge when inside an album */}
         {reorderable && (
@@ -216,8 +261,12 @@ export function PhotoGrid({
   onSelectAll,
   onOpenLightbox,
   onAddSelectedToAlbum,
+  quickTargetAlbum = null,
+  onQuickAddSelectedToAlbum,
   onRemoveSelectedFromAlbum,
   onRotateSelected,
+  pickMode = false,
+  alreadyInAlbumIds,
 }: PhotoGridProps) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -397,6 +446,10 @@ export function PhotoGrid({
                         size={cardWidth}
                         selected={selectedIds.has(item.id)}
                         reorderable={false}
+                        pickMode={pickMode}
+                        alreadyInAlbum={Boolean(
+                          pickMode && alreadyInAlbumIds?.has(item.id)
+                        )}
                         onToggleSelect={(e) =>
                           onToggleSelect(item.id, e.metaKey || e.ctrlKey || true, e.shiftKey)
                         }
@@ -411,19 +464,39 @@ export function PhotoGrid({
         )}
       </div>
 
-      {/* Floating selection action bar */}
-      {selectedIds.size > 0 && (
-        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface px-4 py-2.5 shadow-xl">
+      {/* Floating selection action bar (hidden in Pick Mode because the sticky top banner owns confirmation) */}
+      {!pickMode && selectedIds.size > 0 && (
+        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface px-4 py-2.5 shadow-xl max-w-[92%]">
           <span className="text-sm font-bold text-ink px-2">
             {t.selectedCount(selectedIds.size)}
           </span>
+          {quickTargetAlbum && onQuickAddSelectedToAlbum && (
+            <button
+              type="button"
+              onClick={() => onQuickAddSelectedToAlbum(quickTargetAlbum)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-sm font-semibold text-white hover:bg-accent-hover min-h-[40px] max-w-[260px]"
+            >
+              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {t.quickAddToAlbum(quickTargetAlbum.name)}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onAddSelectedToAlbum}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-sm font-semibold text-white hover:bg-accent-hover min-h-[40px]"
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold min-h-[40px] ${
+              quickTargetAlbum && onQuickAddSelectedToAlbum
+                ? "border border-line bg-surface text-ink hover:bg-subtle"
+                : "bg-accent text-white hover:bg-accent-hover"
+            }`}
           >
             <FolderPlus className="w-4 h-4" aria-hidden="true" />
-            <span>{t.addToAlbum}</span>
+            <span>
+              {quickTargetAlbum && onQuickAddSelectedToAlbum
+                ? t.otherAlbum
+                : t.addToAlbum}
+            </span>
           </button>
           {onRemoveSelectedFromAlbum && (
             <button
