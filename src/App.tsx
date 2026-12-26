@@ -11,6 +11,7 @@ import {
   ImagePlus,
   Import,
   Pin,
+  Play,
   RefreshCw,
   Trash2,
 } from "lucide-react";
@@ -19,6 +20,10 @@ import { PhotoGrid } from "./components/Grid/PhotoGrid";
 import { Sidebar } from "./components/Layout/Sidebar";
 import { TopBar } from "./components/Layout/TopBar";
 import { Lightbox } from "./components/Lightbox/Lightbox";
+import {
+  PresentationMode,
+  type PresentationConfig,
+} from "./components/Presentation/PresentationMode";
 import {
   AddToAlbumModal,
   AlbumFormModal,
@@ -146,6 +151,8 @@ function PhotoHausWorkspace({
   const [alreadyInAlbumIds, setAlreadyInAlbumIds] = useState<Set<number>>(
     new Set()
   );
+  const [presentationConfig, setPresentationConfig] =
+    useState<PresentationConfig | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -507,6 +514,34 @@ function PhotoHausWorkspace({
     notify(t.statusAddedToAlbum(added, album.name));
   };
 
+  const handleStartAlbumPresentation = (album: AlbumSummary) => {
+    if (items.length === 0) return;
+    setLightboxIndex(null);
+    setPresentationConfig({
+      title: album.name,
+      subtitle: album.albumDateDisplay,
+      description: album.description || null,
+      coverMediaId: album.coverMediaId,
+      coverRotation: album.coverRotation,
+      showTitleCard: true,
+      startIndex: -1,
+    });
+  };
+
+  const handleStartPresentationFromLightbox = (index: number) => {
+    if (items.length === 0) return;
+    setLightboxIndex(null);
+    setPresentationConfig({
+      title: viewTitle,
+      subtitle: currentAlbum?.albumDateDisplay ?? null,
+      description: currentAlbum?.description || null,
+      coverMediaId: currentAlbum?.coverMediaId ?? null,
+      coverRotation: currentAlbum?.coverRotation ?? 0,
+      showTitleCard: Boolean(currentAlbum),
+      startIndex: index,
+    });
+  };
+
   const handleQuickAddDirectFolder = async () => {
     const dir = await pickDirectory(t.welcomeAddFolder);
     if (!dir) return;
@@ -794,8 +829,17 @@ function PhotoHausWorkspace({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      disabled={items.length === 0}
+                      onClick={() => handleStartAlbumPresentation(currentAlbum)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-45 px-4 py-2.5 text-sm font-semibold text-white shadow-sm min-h-[42px]"
+                    >
+                      <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                      <span>{t.presentationStartBtn}</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleStartPickForAlbum(currentAlbum)}
-                      className="inline-flex items-center gap-2 rounded-xl bg-accent hover:bg-accent-hover px-4 py-2.5 text-sm font-semibold text-white shadow-sm min-h-[42px]"
+                      className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface hover:bg-subtle px-4 py-2.5 text-sm font-semibold text-ink min-h-[42px]"
                     >
                       <ImagePlus className="w-4 h-4" aria-hidden="true" />
                       <span>{t.addPhotosToAlbum}</span>
@@ -897,6 +941,15 @@ function PhotoHausWorkspace({
         onRotate={handleRotate}
         onSaveCaption={handleSaveCaption}
         onAddToAlbum={(mid) => setAddToAlbumMediaIds([mid])}
+        onStartPresentation={handleStartPresentationFromLightbox}
+      />
+
+      {/* Fullscreen TV Presentation Mode */}
+      <PresentationMode
+        config={presentationConfig}
+        items={items}
+        defaultIntervalSec={settings.slideshowIntervalSec}
+        onClose={() => setPresentationConfig(null)}
       />
 
       {/* Modals */}

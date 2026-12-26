@@ -92,6 +92,42 @@ dialog.lightbox-dialog::backdrop {
   background: rgba(0, 0, 0, 0.92);
 }
 
+dialog.presentation-dialog {
+  border: none;
+  border-radius: 0;
+  background-color: #000000;
+  color: #ffffff;
+  width: 100vw;
+  height: 100vh;
+  max-width: 100vw;
+  max-height: 100vh;
+  margin: 0;
+  overflow: hidden;
+}
+
+dialog.presentation-dialog::backdrop {
+  background: #000000;
+}
+
+@keyframes presentationFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.presentation-slide-enter {
+  animation: presentationFadeIn 320ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .presentation-slide-enter {
+    animation: none;
+  }
+}
+
 .visually-hidden:where(:not(:focus-within, :active)) {
   position: absolute !important;
   clip-path: inset(50%) !important;

@@ -12,7 +12,7 @@ use crate::media::protocol::handle_protocol_request;
 use crate::media::scanner::{scan_all_roots_fast, LibraryUpdatedEvent};
 use crate::media::thumbnails::ThumbnailService;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -87,6 +87,9 @@ pub fn run() {
         scan_running: Arc::clone(&scan_running),
         shutdown: Arc::clone(&shutdown),
         backup_dirty: Arc::clone(&backup_dirty),
+        presentation_active: AtomicBool::new(false),
+        was_fullscreen_before_presentation: AtomicBool::new(false),
+        caffeinate_child: Mutex::new(None),
     };
 
     tauri::Builder::default()
@@ -236,6 +239,7 @@ pub fn run() {
             commands::restore_backup,
             commands::check_for_update,
             commands::apply_update,
+            commands::set_presentation_mode,
         ])
         .build(tauri::generate_context!())
         .expect("PhotoHaus konnte nicht gestartet werden")
@@ -250,12 +254,14 @@ pub fn run() {
                     state.shutdown.store(true, Ordering::SeqCst);
                     state.scan_cancel.store(true, Ordering::SeqCst);
                     state.export_cancel.store(true, Ordering::SeqCst);
+                    state.stop_presentation_sleep_guard();
                 }
             }
             tauri::RunEvent::Exit => {
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     state.shutdown.store(true, Ordering::SeqCst);
                     state.scan_cancel.store(true, Ordering::SeqCst);
+                    state.stop_presentation_sleep_guard();
                     if state.backup_dirty.swap(false, Ordering::Relaxed) {
                         if let Some(dir) = state.effective_backup_dir() {
                             let _ = state.db.create_backup(&dir);

@@ -178,6 +178,17 @@ export const de = {
     n === 1 ? "1 Foto hinzufügen" : `${n} Fotos hinzufügen`,
   pickModeDone: "Fertig",
   alreadyInAlbumBadge: "Im Album",
+  presentationStartBtn: "Präsentation",
+  presentationTitleStart: "Präsentation starten",
+  presentationExit: "Beenden",
+  presentationHintKeys: "Pfeiltasten ← → oder Klicken zum Blättern • Esc zum Beenden",
+  presentationAutoPlay: "Diashow",
+  presentationPause: "Pause",
+  presentationRestart: "Von vorne",
+  presentationEndBadge: "Ende des Albums",
+  presentationSpeedSlow: "Langsam (6 s)",
+  presentationSpeedMedium: "Mittel (4 s)",
+  presentationSpeedFast: "Schnell (2 s)",
 };
 
 export type Translations = typeof de;

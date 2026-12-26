@@ -18,9 +18,10 @@ use crate::picasa::importer::{
 use crate::updater::{check_github_update, install_github_update, UpdateCheckResult};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 pub struct AppState {
     pub db: Arc<Database>,
@@ -31,11 +32,24 @@ pub struct AppState {
     pub scan_running: Arc<AtomicBool>,
     pub shutdown: Arc<AtomicBool>,
     pub backup_dirty: Arc<AtomicBool>,
+    pub presentation_active: AtomicBool,
+    pub was_fullscreen_before_presentation: AtomicBool,
+    pub caffeinate_child: Mutex<Option<Child>>,
 }
 
 impl AppState {
     pub fn mark_backup_dirty(&self) {
         self.backup_dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn stop_presentation_sleep_guard(&self) {
+        if let Ok(mut guard) = self.caffeinate_child.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        self.presentation_active.store(false, Ordering::SeqCst);
     }
 
     pub fn effective_backup_dir(&self) -> Option<PathBuf> {
@@ -558,6 +572,53 @@ pub fn list_backups(state: State<'_, AppState>) -> AppResult<Vec<BackupInfo>> {
 #[tauri::command]
 pub fn restore_backup(state: State<'_, AppState>, backup_path: String) -> AppResult<()> {
     state.db.restore_from_backup(Path::new(&backup_path))
+}
+
+#[tauri::command]
+pub fn set_presentation_mode(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    active: bool,
+) -> AppResult<()> {
+    if active {
+        let already_active = state.presentation_active.swap(true, Ordering::SeqCst);
+        if !already_active {
+            let was_fs = window.is_fullscreen().unwrap_or(false);
+            state
+                .was_fullscreen_before_presentation
+                .store(was_fs, Ordering::SeqCst);
+            if !was_fs {
+                let _ = window.set_fullscreen(true);
+            }
+        }
+
+        // Prevent macOS display sleep while presenting on a TV; `-w <pid>` ensures
+        // caffeinate exits automatically even if PhotoHaus terminates unexpectedly.
+        #[cfg(target_os = "macos")]
+        if let Ok(mut guard) = state.caffeinate_child.lock() {
+            if guard.is_none() {
+                let pid = std::process::id().to_string();
+                if let Ok(child) = std::process::Command::new("/usr/bin/caffeinate")
+                    .args(["-d", "-i", "-w", &pid])
+                    .spawn()
+                {
+                    *guard = Some(child);
+                }
+            }
+        }
+    } else {
+        let was_active = state.presentation_active.swap(false, Ordering::SeqCst);
+        state.stop_presentation_sleep_guard();
+        if was_active {
+            let was_fs = state
+                .was_fullscreen_before_presentation
+                .swap(false, Ordering::SeqCst);
+            if !was_fs {
+                let _ = window.set_fullscreen(false);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]

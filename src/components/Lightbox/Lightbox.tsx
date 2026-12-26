@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FolderPlus,
   Loader2,
+  Maximize2,
   Pause,
   Play,
   RotateCcw,
@@ -26,6 +27,7 @@ interface LightboxProps {
   onRotate: (mediaId: number, delta: number) => Promise<void>;
   onSaveCaption: (mediaId: number, caption: string) => Promise<void>;
   onAddToAlbum: (mediaId: number) => void;
+  onStartPresentation?: (index: number) => void;
 }
 
 export function Lightbox({
@@ -37,6 +39,7 @@ export function Lightbox({
   onRotate,
   onSaveCaption,
   onAddToAlbum,
+  onStartPresentation,
 }: LightboxProps) {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -277,6 +280,20 @@ export function Lightbox({
 
         {/* Clear Icon + Text controls */}
         <div className="flex flex-wrap items-center justify-center gap-2.5">
+          {onStartPresentation && (
+            <button
+              type="button"
+              onClick={() => {
+                setSlideshow(false);
+                onStartPresentation(currentIndex);
+              }}
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-500 px-4 py-2 text-sm font-semibold text-white min-h-[42px]"
+            >
+              <Maximize2 className="w-4 h-4" aria-hidden="true" />
+              <span>{t.presentationStartBtn}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setSlideshow((s) => !s)}

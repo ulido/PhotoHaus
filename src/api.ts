@@ -163,6 +163,8 @@ export const api = {
 
   checkForUpdate: () => invoke<UpdateCheckResult>("check_for_update"),
   applyUpdate: () => invoke<string>("apply_update"),
+  setPresentationMode: (active: boolean) =>
+    invoke<void>("set_presentation_mode", { active }),
 };
 
 export function formatBytes(bytes: number): string {
