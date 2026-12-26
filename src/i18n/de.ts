@@ -189,6 +189,13 @@ export const de = {
   presentationSpeedSlow: "Langsam (6 s)",
   presentationSpeedMedium: "Mittel (4 s)",
   presentationSpeedFast: "Schnell (2 s)",
+  editDate: "Datum ändern",
+  dateLabel: "Datum",
+  timeLabel: "Uhrzeit",
+  resetOriginalDate: "Originaldatum",
+  dateCustomBadge: "angepasst",
+  statusDateUpdated: "Datum und Uhrzeit gespeichert (Originaldatei unverändert).",
+  statusDateReset: "Originaldatum wiederhergestellt.",
 };
 
 export type Translations = typeof de;

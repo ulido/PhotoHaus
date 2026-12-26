@@ -78,6 +78,7 @@ export interface MediaItem {
   height: number | null;
   durationMs: number | null;
   takenAt: string | null;
+  userTakenAt: string | null;
   exifOrientation: number;
   userRotation: number;
   caption: string;

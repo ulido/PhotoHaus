@@ -12,6 +12,7 @@ pub enum UndoPayload {
     AlbumOrder { album_id: i64, media_ids: Vec<i64> },
     MediaRotation { media_id: i64, rotation: i32 },
     MediaCaption { media_id: i64, caption: String },
+    MediaDate { media_id: i64, user_taken_at: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +142,16 @@ impl Database {
                     tx.execute(
                         "UPDATE media_items SET caption = ?1 WHERE id = ?2",
                         params![caption, media_id],
+                    )?;
+                }
+                UndoPayload::MediaDate {
+                    media_id,
+                    user_taken_at,
+                } => {
+                    affected_media_id = Some(media_id);
+                    tx.execute(
+                        "UPDATE media_items SET user_taken_at = ?1 WHERE id = ?2",
+                        params![user_taken_at, media_id],
                     )?;
                 }
             }

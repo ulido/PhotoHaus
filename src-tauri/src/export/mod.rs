@@ -504,6 +504,12 @@ where
             }
         }
 
+        // If the user overrode this item's date in PhotoHaus, stamp the exported copy's
+        // modification time (strictly never modifying the NAS original).
+        if let Some(ref override_iso) = item.user_taken_at {
+            stamp_exported_file_time(&dest_path, override_iso);
+        }
+
         exported_count += 1;
     }
 
@@ -513,6 +519,27 @@ where
         skipped_missing,
         total_bytes_written,
     })
+}
+
+fn stamp_exported_file_time(dest_path: &Path, local_iso: &str) {
+    use chrono::{Local, NaiveDate, NaiveDateTime, TimeZone};
+    let naive = NaiveDateTime::parse_from_str(local_iso, "%Y-%m-%dT%H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(local_iso, "%Y-%m-%dT%H:%M"))
+        .or_else(|_| {
+            NaiveDate::parse_from_str(&local_iso[..local_iso.len().min(10)], "%Y-%m-%d")
+                .map(|d| d.and_hms_opt(12, 0, 0).unwrap())
+        });
+    if let Ok(ndt) = naive {
+        if let Some(local_dt) = Local.from_local_datetime(&ndt).earliest() {
+            let secs = local_dt.timestamp();
+            if secs > 0 {
+                let st = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs as u64);
+                if let Ok(file) = std::fs::OpenOptions::new().write(true).open(dest_path) {
+                    let _ = file.set_modified(st);
+                }
+            }
+        }
+    }
 }
 
 pub fn sanitize_filename(name: &str) -> String {

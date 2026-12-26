@@ -125,6 +125,8 @@ export const api = {
     invoke<number>("rotate_media", { mediaId, deltaDegrees }),
   updateCaption: (mediaId: number, caption: string) =>
     invoke<void>("update_caption", { mediaId, caption }),
+  updateMediaDate: (mediaId: number, userTakenAt: string | null) =>
+    invoke<string | null>("update_media_date", { mediaId, userTakenAt }),
   prioritizeThumbnails: (mediaIds: number[]) =>
     invoke<void>("prioritize_thumbnails", { mediaIds }),
   getAlbumsForMedia: (mediaId: number) =>

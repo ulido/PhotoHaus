@@ -238,6 +238,7 @@ pub fn run() {
             commands::search_media,
             commands::rotate_media,
             commands::update_caption,
+            commands::update_media_date,
             commands::prioritize_thumbnails,
             commands::get_albums_for_media,
             commands::get_undo_state,

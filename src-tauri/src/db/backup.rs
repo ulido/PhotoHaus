@@ -54,6 +54,8 @@ struct PortableAnnotation {
     rel_path: String,
     user_rotation: i32,
     caption: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user_taken_at: Option<String>,
 }
 
 impl Database {
@@ -128,10 +130,10 @@ impl Database {
             }
 
             let mut ann_stmt = conn.prepare(
-                "SELECT r.name, m.rel_path, m.user_rotation, m.caption
+                "SELECT r.name, m.rel_path, m.user_rotation, m.caption, m.user_taken_at
                  FROM media_items m
                  JOIN library_roots r ON r.id = m.root_id
-                 WHERE m.user_rotation != 0 OR m.caption != ''",
+                 WHERE m.user_rotation != 0 OR m.caption != '' OR m.user_taken_at IS NOT NULL",
             )?;
             let media_annotations = ann_stmt
                 .query_map([], |r| {
@@ -140,6 +142,7 @@ impl Database {
                         rel_path: r.get(1)?,
                         user_rotation: r.get(2)?,
                         caption: r.get(3)?,
+                        user_taken_at: r.get(4)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;

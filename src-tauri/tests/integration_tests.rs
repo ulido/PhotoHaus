@@ -921,3 +921,46 @@ fn test_capture_date_exif_backfill_video_parser_and_cxf_date() {
     // Second call is a no-op since date_source is now 'exif'
     assert!(!thumbs.backfill_capture_date(&db, items_before[0].id).unwrap());
 }
+
+#[test]
+fn test_user_date_override_undo_reset_and_readonly() {
+    let tmp = TempDir::new().unwrap();
+    let root_dir = tmp.path().join("Photos");
+    let p = root_dir.join("2020_Trip").join("collage_01.jpg");
+    make_test_jpeg(&p, 120, 80, 90, 140, 190);
+    let hash_before = sha256_file(&p);
+
+    let db = Database::open(tmp.path().join("user_date.db")).unwrap();
+    let root = db.add_or_get_root(&root_dir, None).unwrap();
+    scan_root_into_db(&db, root.id, &root_dir).unwrap();
+
+    let orig = db.list_media_by_type(None).unwrap().pop().unwrap();
+    assert!(orig.user_taken_at.is_none());
+
+    // 1. Apply non-destructive date/time override
+    let eff = db
+        .update_media_date(orig.id, Some("2018-06-21T19:45:00"))
+        .unwrap();
+    assert_eq!(eff.as_deref(), Some("2018-06-21T19:45:00"));
+
+    let updated = db.get_media_by_id(orig.id).unwrap();
+    assert_eq!(updated.taken_at.as_deref(), Some("2018-06-21T19:45:00"));
+    assert_eq!(updated.user_taken_at.as_deref(), Some("2018-06-21T19:45:00"));
+
+    // 2. Undo restores previous (unset) override cleanly
+    let undo_res = db.undo_last_action().unwrap();
+    assert!(undo_res.undone);
+    let after_undo = db.get_media_by_id(orig.id).unwrap();
+    assert!(after_undo.user_taken_at.is_none());
+    assert_eq!(after_undo.taken_at, orig.taken_at);
+
+    // 3. Re-apply and reset explicitly with None
+    db.update_media_date(orig.id, Some("2017-03-04T08:15:00"))
+        .unwrap();
+    let reset_eff = db.update_media_date(orig.id, None).unwrap();
+    assert_eq!(reset_eff, orig.taken_at);
+    assert!(db.get_media_by_id(orig.id).unwrap().user_taken_at.is_none());
+
+    // 4. Original file on disk must be 100% untouched!
+    assert_eq!(sha256_file(&p), hash_before);
+}

@@ -191,4 +191,11 @@ export const en: Translations = {
   presentationSpeedSlow: "Slow (6 s)",
   presentationSpeedMedium: "Medium (4 s)",
   presentationSpeedFast: "Fast (2 s)",
+  editDate: "Edit Date",
+  dateLabel: "Date",
+  timeLabel: "Time",
+  resetOriginalDate: "Original Date",
+  dateCustomBadge: "edited",
+  statusDateUpdated: "Date and time saved (original file untouched).",
+  statusDateReset: "Restored original date.",
 };

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -26,6 +27,7 @@ interface LightboxProps {
   onClose: () => void;
   onRotate: (mediaId: number, delta: number) => Promise<void>;
   onSaveCaption: (mediaId: number, caption: string) => Promise<void>;
+  onUpdateDate?: (mediaId: number, userTakenAt: string | null) => Promise<void>;
   onAddToAlbum: (mediaId: number) => void;
   onStartPresentation?: (index: number) => void;
 }
@@ -38,6 +40,7 @@ export function Lightbox({
   onClose,
   onRotate,
   onSaveCaption,
+  onUpdateDate,
   onAddToAlbum,
   onStartPresentation,
 }: LightboxProps) {
@@ -47,6 +50,9 @@ export function Lightbox({
   const [slideshow, setSlideshow] = useState(false);
   const [captionDraft, setCaptionDraft] = useState("");
   const [captionSaved, setCaptionSaved] = useState(false);
+  const [editingDate, setEditingDate] = useState(false);
+  const [dateDraft, setDateDraft] = useState("");
+  const [timeDraft, setTimeDraft] = useState("");
   const [fullFallback, setFullFallback] = useState(false);
   const [videoLoading, setVideoLoading] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
@@ -70,6 +76,13 @@ export function Lightbox({
     if (!item) return;
     setCaptionDraft(item.caption);
     setCaptionSaved(false);
+    setEditingDate(false);
+    setDateDraft(item.takenAt ? item.takenAt.slice(0, 10) : "");
+    setTimeDraft(
+      item.takenAt && item.takenAt.length >= 16
+        ? item.takenAt.slice(11, 16)
+        : "12:00"
+    );
     setZoomed(false);
     setFullFallback(false);
     setVideoLoading(item.mediaType === "video");
@@ -144,6 +157,7 @@ export function Lightbox({
           <div className="text-xs text-gray-300 tabular-nums">
             {currentIndex + 1} / {items.length}
             {item.takenAt ? ` • ${formatTakenAt(item.takenAt, lang)}` : ""}
+            {item.userTakenAt ? ` (${t.dateCustomBadge})` : ""}
             {item.folderName ? ` • ${item.folderName}` : ""}
           </div>
         </div>
@@ -278,6 +292,70 @@ export function Lightbox({
           </button>
         </form>
 
+        {/* Optional inline Date & Time override bar (SQLite-only, original file stays read-only) */}
+        {editingDate && onUpdateDate && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!dateDraft) return;
+              const hhmm = timeDraft && /^\d{2}:\d{2}$/.test(timeDraft) ? timeDraft : "00:00";
+              await onUpdateDate(item.id, `${dateDraft}T${hhmm}:00`);
+              setEditingDate(false);
+            }}
+            className="flex flex-wrap items-center justify-center gap-2.5 max-w-3xl mx-auto rounded-xl border border-white/20 bg-white/10 px-4 py-2.5"
+          >
+            <label htmlFor="lightbox-edit-date" className="text-sm font-medium text-gray-200">
+              {t.dateLabel}:
+            </label>
+            <input
+              id="lightbox-edit-date"
+              type="date"
+              required
+              value={dateDraft}
+              onChange={(e) => setDateDraft(e.target.value)}
+              className="min-h-[38px] rounded-lg border border-white/25 bg-black/50 px-3 py-1.5 text-sm text-white"
+            />
+            <label htmlFor="lightbox-edit-time" className="text-sm font-medium text-gray-200">
+              {t.timeLabel}:
+            </label>
+            <input
+              id="lightbox-edit-time"
+              type="time"
+              value={timeDraft}
+              onChange={(e) => setTimeDraft(e.target.value)}
+              className="min-h-[38px] rounded-lg border border-white/25 bg-black/50 px-3 py-1.5 text-sm text-white"
+            />
+            <button
+              type="submit"
+              disabled={!dateDraft}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 px-3.5 py-1.5 text-sm font-semibold text-white min-h-[38px]"
+            >
+              <Check className="w-4 h-4" aria-hidden="true" />
+              <span>{t.save}</span>
+            </button>
+            {item.userTakenAt && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await onUpdateDate(item.id, null);
+                  setEditingDate(false);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-3.5 py-1.5 text-sm font-medium text-amber-200 min-h-[38px]"
+              >
+                <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                <span>{t.resetOriginalDate}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setEditingDate(false)}
+              className="rounded-lg bg-white/10 hover:bg-white/20 px-3 py-1.5 text-sm text-gray-200 min-h-[38px]"
+            >
+              {t.cancel}
+            </button>
+          </form>
+        )}
+
         {/* Clear Icon + Text controls */}
         <div className="flex flex-wrap items-center justify-center gap-2.5">
           {onStartPresentation && (
@@ -354,6 +432,30 @@ export function Lightbox({
             <FolderPlus className="w-4 h-4" aria-hidden="true" />
             <span>{t.addToAlbum}</span>
           </button>
+
+          {onUpdateDate && (
+            <button
+              type="button"
+              aria-pressed={editingDate}
+              onClick={() => {
+                setDateDraft(item.takenAt ? item.takenAt.slice(0, 10) : "");
+                setTimeDraft(
+                  item.takenAt && item.takenAt.length >= 16
+                    ? item.takenAt.slice(11, 16)
+                    : "12:00"
+                );
+                setEditingDate((v) => !v);
+              }}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium min-h-[42px] ${
+                editingDate
+                  ? "bg-blue-600 text-white"
+                  : "bg-white/15 hover:bg-white/25 text-white"
+              }`}
+            >
+              <Calendar className="w-4 h-4" aria-hidden="true" />
+              <span>{t.editDate}</span>
+            </button>
+          )}
         </div>
       </div>
     </dialog>

@@ -19,6 +19,7 @@ pub struct MediaItemDto {
     pub height: Option<i64>,
     pub duration_ms: Option<i64>,
     pub taken_at: Option<String>,
+    pub user_taken_at: Option<String>,
     pub exif_orientation: i32,
     pub user_rotation: i32,
     pub caption: String,
@@ -54,13 +55,14 @@ impl MediaItemDto {
             missing_on_disk: row.get::<_, i32>(15)? != 0,
             root_path: row.get(16)?,
             folder_name: row.get(17)?,
+            user_taken_at: row.get(18)?,
             position: None,
         })
     }
 
     pub fn from_row_with_position(row: &Row<'_>) -> rusqlite::Result<Self> {
         let mut item = Self::from_row(row)?;
-        item.position = Some(row.get(18)?);
+        item.position = Some(row.get(19)?);
         Ok(item)
     }
 }
@@ -94,9 +96,9 @@ pub struct LibraryStats {
 const BASE_MEDIA_SELECT: &str = r#"
 SELECT
     m.id, m.root_id, m.folder_id, m.rel_path, m.filename, m.media_type,
-    m.file_size, m.width, m.height, m.duration_ms, m.taken_at,
+    m.file_size, m.width, m.height, m.duration_ms, COALESCE(m.user_taken_at, m.taken_at) AS effective_taken_at,
     m.exif_orientation, m.user_rotation, m.caption, m.thumb_status,
-    m.missing_on_disk, r.path, f.name
+    m.missing_on_disk, r.path, f.name, m.user_taken_at
 FROM media_items m
 JOIN library_roots r ON r.id = m.root_id
 JOIN folders f ON f.id = m.folder_id
@@ -152,12 +154,12 @@ impl Database {
                     f.name,
                     COUNT(m.id) AS direct_count,
                     f.pinned,
-                    MAX(m.taken_at) AS newest_taken_at,
+                    MAX(COALESCE(m.user_taken_at, m.taken_at)) AS newest_taken_at,
                     (
                         SELECT m2.id
                         FROM media_items m2
                         WHERE m2.folder_id = f.id
-                        ORDER BY COALESCE(m2.taken_at, '') DESC, m2.id DESC
+                        ORDER BY COALESCE(m2.user_taken_at, m2.taken_at, '') DESC, m2.id DESC
                         LIMIT 1
                     ) AS cover_media_id
                 FROM folders f
@@ -231,8 +233,8 @@ impl Database {
                 _ => ("", None),
             };
             let order_sql = match sort {
-                Some("oldest") => "COALESCE(m.taken_at, '') ASC, LOWER(m.filename) ASC",
-                _ => "COALESCE(m.taken_at, '') DESC, LOWER(m.filename) DESC",
+                Some("oldest") => "COALESCE(m.user_taken_at, m.taken_at, '') ASC, LOWER(m.filename) ASC",
+                _ => "COALESCE(m.user_taken_at, m.taken_at, '') DESC, LOWER(m.filename) DESC",
             };
             let sql = format!(
                 "{BASE_MEDIA_SELECT} WHERE m.folder_id = ?1 {where_filter} ORDER BY {order_sql}"
@@ -253,10 +255,10 @@ impl Database {
         self.with_conn(|conn| {
             let sql = match media_type {
                 Some(_) => format!(
-                    "{BASE_MEDIA_SELECT} WHERE m.media_type = ?1 ORDER BY COALESCE(m.taken_at, '') DESC, LOWER(m.filename) ASC LIMIT 5000"
+                    "{BASE_MEDIA_SELECT} WHERE m.media_type = ?1 ORDER BY COALESCE(m.user_taken_at, m.taken_at, '') DESC, LOWER(m.filename) ASC LIMIT 5000"
                 ),
                 None => format!(
-                    "{BASE_MEDIA_SELECT} ORDER BY COALESCE(m.taken_at, '') DESC, LOWER(m.filename) ASC LIMIT 5000"
+                    "{BASE_MEDIA_SELECT} ORDER BY COALESCE(m.user_taken_at, m.taken_at, '') DESC, LOWER(m.filename) ASC LIMIT 5000"
                 ),
             };
             let mut stmt = conn.prepare(&sql)?;
@@ -322,7 +324,7 @@ impl Database {
             let mut or_clauses = vec![
                 "LOWER(m.filename) LIKE ?1".to_string(),
                 "LOWER(m.caption) LIKE ?1".to_string(),
-                "LOWER(COALESCE(m.taken_at, '')) LIKE ?1".to_string(),
+                "LOWER(COALESCE(m.user_taken_at, m.taken_at, '')) LIKE ?1".to_string(),
             ];
 
             if !matched_folder_ids.is_empty() {
@@ -352,7 +354,7 @@ impl Database {
                 {BASE_MEDIA_SELECT}
                 WHERE ({where_or})
                 {filter_sql}
-                ORDER BY COALESCE(m.taken_at, '') DESC, LOWER(m.filename) ASC
+                ORDER BY COALESCE(m.user_taken_at, m.taken_at, '') DESC, LOWER(m.filename) ASC
                 LIMIT 500
                 "#
             );
@@ -460,6 +462,65 @@ impl Database {
 
             tx.commit()?;
             Ok(())
+        })
+    }
+
+    /// Stores a non-destructive date/time override in SQLite only (original NAS file is NEVER modified).
+    /// Pass `None` (or empty string) to reset back to the original EXIF / file timestamp.
+    pub fn update_media_date(
+        &self,
+        media_id: i64,
+        new_user_taken_at: Option<&str>,
+    ) -> AppResult<Option<String>> {
+        let normalized = new_user_taken_at
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if let Some(ref val) = normalized {
+            if val.len() < 10 || !val[0..4].chars().all(|c| c.is_ascii_digit()) {
+                return Err(AppError::InvalidInput(format!(
+                    "Ungültiges Datumsformat: {val}"
+                )));
+            }
+        }
+
+        self.with_conn(|conn| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let (filename, old_user_date, orig_taken_at): (String, Option<String>, Option<String>) = tx
+                .query_row(
+                    "SELECT filename, user_taken_at, taken_at FROM media_items WHERE id = ?1",
+                    params![media_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(|| AppError::NotFound(format!("Medium {media_id}")))?;
+
+            if old_user_date == normalized {
+                return Ok(normalized.or(orig_taken_at));
+            }
+
+            tx.execute(
+                "UPDATE media_items SET user_taken_at = ?1 WHERE id = ?2",
+                params![normalized, media_id],
+            )?;
+
+            record_undo_in_tx(
+                &tx,
+                "edit_date",
+                &format!("Datum von „{filename}“"),
+                &format!("Date of \"{filename}\""),
+                &UndoPayload::MediaDate {
+                    media_id,
+                    user_taken_at: old_user_date,
+                },
+                &UndoPayload::MediaDate {
+                    media_id,
+                    user_taken_at: normalized.clone(),
+                },
+            )?;
+
+            tx.commit()?;
+            Ok(normalized.or(orig_taken_at))
         })
     }
 

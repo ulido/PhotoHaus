@@ -428,6 +428,19 @@ pub fn update_caption(state: State<'_, AppState>, media_id: i64, caption: String
 }
 
 #[tauri::command]
+pub fn update_media_date(
+    state: State<'_, AppState>,
+    media_id: i64,
+    user_taken_at: Option<String>,
+) -> AppResult<Option<String>> {
+    let effective = state
+        .db
+        .update_media_date(media_id, user_taken_at.as_deref())?;
+    state.mark_backup_dirty();
+    Ok(effective)
+}
+
+#[tauri::command]
 pub fn prioritize_thumbnails(state: State<'_, AppState>, media_ids: Vec<i64>) {
     state.thumbs.prioritize(&media_ids);
 }

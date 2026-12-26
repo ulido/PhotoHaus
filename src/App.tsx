@@ -445,6 +445,22 @@ function PhotoHausWorkspace({
     await refreshSidebarAndStatus();
   };
 
+  const handleUpdateMediaDate = async (
+    mediaId: number,
+    userTakenAt: string | null
+  ) => {
+    const effective = await api.updateMediaDate(mediaId, userTakenAt);
+    setItems((prev) =>
+      prev.map((it) =>
+        it.id === mediaId
+          ? { ...it, takenAt: effective, userTakenAt }
+          : it
+      )
+    );
+    await refreshSidebarAndStatus();
+    notify(userTakenAt ? t.statusDateUpdated : t.statusDateReset);
+  };
+
   const handleRemoveSelectedFromAlbum = async () => {
     if (activeView?.kind !== "album" || selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
@@ -953,6 +969,7 @@ function PhotoHausWorkspace({
         onClose={() => setLightboxIndex(null)}
         onRotate={handleRotate}
         onSaveCaption={handleSaveCaption}
+        onUpdateDate={handleUpdateMediaDate}
         onAddToAlbum={(mid) => setAddToAlbumMediaIds([mid])}
         onStartPresentation={handleStartPresentationFromLightbox}
       />
