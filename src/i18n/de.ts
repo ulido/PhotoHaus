@@ -196,6 +196,10 @@ export const de = {
   dateCustomBadge: "angepasst",
   statusDateUpdated: "Datum und Uhrzeit gespeichert (Originaldatei unverändert).",
   statusDateReset: "Originaldatum wiederhergestellt.",
+  searchMatchingAlbums: (n: number) => `Passende Alben (${n})`,
+  searchMatchingFolders: (n: number) => `Passende Ordner (${n})`,
+  searchMatchingPhotos: (n: number) => `Passende Fotos & Videos (${n})`,
+  searchNoResults: (q: string) => `Keine Treffer für „${q}“ gefunden.`,
 };
 
 export type Translations = typeof de;

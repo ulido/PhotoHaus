@@ -89,6 +89,12 @@ export interface MediaItem {
   position: number | null;
 }
 
+export interface SearchResults {
+  albums: AlbumSummary[];
+  folders: FolderNode[];
+  media: MediaItem[];
+}
+
 export interface UndoState {
   canUndo: boolean;
   labelDe: string | null;

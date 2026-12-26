@@ -3,19 +3,23 @@ import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
   ArrowDownUp,
+  BookOpen,
   Check,
   Download,
   Edit3,
+  Folder,
   FolderOpen,
   HardDriveUpload,
   ImagePlus,
+  Images,
   Import,
   Pin,
   Play,
   RefreshCw,
+  Search,
   Trash2,
 } from "lucide-react";
-import { api, pickDirectory } from "./api";
+import { api, pickDirectory, thumbUrl } from "./api";
 import { PhotoGrid } from "./components/Grid/PhotoGrid";
 import { Sidebar } from "./components/Layout/Sidebar";
 import { TopBar } from "./components/Layout/TopBar";
@@ -42,6 +46,7 @@ import type {
   LibraryUpdatedEvent,
   MediaFilter,
   MediaItem,
+  SearchResults,
   UndoState,
   UpdateCheckResult,
 } from "./types";
@@ -112,6 +117,7 @@ function PhotoHausWorkspace({
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [searching, setSearching] = useState(false);
+  const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
   const [items, setItems] = useState<MediaItem[]>([]);
   const loadSeqRef = useRef(0);
@@ -233,8 +239,11 @@ function PhotoHausWorkspace({
 
     try {
       let loaded: MediaItem[] = [];
+      let nextSearchResults: SearchResults | null = null;
       if (isSearching) {
-        loaded = await api.searchMedia(debouncedSearch, filterParam);
+        const res = await api.searchAll(debouncedSearch, filterParam);
+        nextSearchResults = res;
+        loaded = res.media;
       } else if (!activeView) {
         return;
       } else {
@@ -261,13 +270,17 @@ function PhotoHausWorkspace({
               settings.folderPhotoSort
             );
             break;
-          case "search":
-            loaded = await api.searchMedia(activeView.query, filterParam);
+          case "search": {
+            const res = await api.searchAll(activeView.query, filterParam);
+            nextSearchResults = res;
+            loaded = res.media;
             break;
+          }
         }
       }
       // Discard stale responses if the user navigated or kept typing
       if (seq === loadSeqRef.current) {
+        setSearchResults(nextSearchResults);
         setItems(loaded);
       }
     } finally {
@@ -809,7 +822,7 @@ function PhotoHausWorkspace({
                   )}
                 </div>
 
-                {currentFolder && (
+                {currentFolder && !searchResults && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -854,7 +867,7 @@ function PhotoHausWorkspace({
                   </div>
                 )}
 
-                {currentAlbum && !pickingForAlbum && (
+                {currentAlbum && !pickingForAlbum && !searchResults && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -904,45 +917,176 @@ function PhotoHausWorkspace({
                 )}
               </div>
 
-              <PhotoGrid
-                items={items}
-                thumbSize={settings.thumbSize}
-                onThumbSizeChange={(size) => {
-                  void onSettingsChanged({ ...settings, thumbSize: size });
-                }}
-                reorderable={canReorderHere}
-                onReorder={(ids) => void handleReorder(ids)}
-                selectedIds={selectedIds}
-                onToggleSelect={handleToggleSelect}
-                onClearSelection={() => setSelectedIds(new Set())}
-                onSelectAll={() =>
-                  setSelectedIds(
-                    new Set(
-                      items
-                        .map((i) => i.id)
-                        .filter(
-                          (id) => !pickingForAlbum || !alreadyInAlbumIds.has(id)
-                        )
+              {/* Categorized Search Results: Matching Albums & Folders above matching Photos */}
+              {searchResults && (
+                <div className="border-b border-line bg-canvas/70 px-6 py-4 space-y-4 max-h-[42vh] overflow-y-auto shrink-0">
+                  {searchResults.albums.length === 0 &&
+                  searchResults.folders.length === 0 &&
+                  searchResults.media.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2.5 py-6 text-muted">
+                      <Search className="w-5 h-5 opacity-60" aria-hidden="true" />
+                      <span className="text-base font-medium">
+                        {t.searchNoResults(debouncedSearch)}
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      {searchResults.albums.length > 0 && (
+                        <section className="space-y-2">
+                          <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted m-0">
+                            <BookOpen className="w-4 h-4" aria-hidden="true" />
+                            <span>{t.searchMatchingAlbums(searchResults.albums.length)}</span>
+                          </h2>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+                            {searchResults.albums.map((alb) => (
+                              <button
+                                key={alb.id}
+                                type="button"
+                                onClick={() => {
+                                  if (settings.sidebarTab !== "albums") {
+                                    void onSettingsChanged({
+                                      ...settings,
+                                      sidebarTab: "albums",
+                                      lastView: `album:${alb.id}`,
+                                    });
+                                  }
+                                  selectViewAndPersist({
+                                    kind: "album",
+                                    albumId: alb.id,
+                                  });
+                                }}
+                                className="flex items-center gap-3 rounded-xl border border-line bg-surface hover:border-accent hover:bg-accent-soft/40 p-2.5 text-left transition-colors min-h-[62px]"
+                              >
+                                <div className="h-12 w-12 rounded-lg overflow-hidden bg-subtle border border-line shrink-0 flex items-center justify-center">
+                                  {alb.coverMediaId ? (
+                                    <img
+                                      src={thumbUrl(alb.coverMediaId, alb.coverRotation)}
+                                      alt=""
+                                      loading="lazy"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  ) : (
+                                    <Images className="w-5 h-5 text-muted" aria-hidden="true" />
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-sm font-semibold text-ink">
+                                    {alb.name}
+                                  </div>
+                                  <div className="text-xs text-muted truncate mt-0.5 tabular-nums">
+                                    {alb.albumDateDisplay ? `${alb.albumDateDisplay} • ` : ""}
+                                    {t.itemsCount(alb.itemCount)}
+                                  </div>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+
+                      {searchResults.folders.length > 0 && (
+                        <section className="space-y-2">
+                          <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted m-0">
+                            <Folder className="w-4 h-4" aria-hidden="true" />
+                            <span>{t.searchMatchingFolders(searchResults.folders.length)}</span>
+                          </h2>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+                            {searchResults.folders.map((fld) => (
+                              <button
+                                key={fld.id}
+                                type="button"
+                                onClick={() => {
+                                  if (settings.sidebarTab !== "folders") {
+                                    void onSettingsChanged({
+                                      ...settings,
+                                      sidebarTab: "folders",
+                                      lastView: `folder:${fld.id}`,
+                                    });
+                                  }
+                                  selectViewAndPersist({
+                                    kind: "folder",
+                                    folderId: fld.id,
+                                  });
+                                }}
+                                className="flex items-center gap-3 rounded-xl border border-line bg-surface hover:border-accent hover:bg-accent-soft/40 p-2.5 text-left transition-colors min-h-[62px]"
+                              >
+                                <div className="h-12 w-12 rounded-lg overflow-hidden bg-subtle border border-line shrink-0 flex items-center justify-center">
+                                  {fld.coverMediaId ? (
+                                    <img
+                                      src={thumbUrl(fld.coverMediaId, fld.coverRotation)}
+                                      alt=""
+                                      loading="lazy"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  ) : (
+                                    <Folder className="w-5 h-5 text-muted" aria-hidden="true" />
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-sm font-semibold text-ink">
+                                    {fld.name}
+                                  </div>
+                                  <div className="text-xs text-muted truncate mt-0.5 tabular-nums">
+                                    {t.itemsCount(fld.directCount)}
+                                  </div>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+
+                      {searchResults.media.length > 0 && (
+                        <h2 className="text-xs font-bold uppercase tracking-wider text-muted m-0 pt-1">
+                          {t.searchMatchingPhotos(searchResults.media.length)}
+                        </h2>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {(!searchResults || searchResults.media.length > 0) && (
+                <PhotoGrid
+                  items={items}
+                  thumbSize={settings.thumbSize}
+                  onThumbSizeChange={(size) => {
+                    void onSettingsChanged({ ...settings, thumbSize: size });
+                  }}
+                  reorderable={canReorderHere}
+                  onReorder={(ids) => void handleReorder(ids)}
+                  selectedIds={selectedIds}
+                  onToggleSelect={handleToggleSelect}
+                  onClearSelection={() => setSelectedIds(new Set())}
+                  onSelectAll={() =>
+                    setSelectedIds(
+                      new Set(
+                        items
+                          .map((i) => i.id)
+                          .filter(
+                            (id) => !pickingForAlbum || !alreadyInAlbumIds.has(id)
+                          )
+                      )
                     )
-                  )
-                }
-                onOpenLightbox={(idx) => setLightboxIndex(idx)}
-                onAddSelectedToAlbum={() =>
-                  setAddToAlbumMediaIds(Array.from(selectedIds))
-                }
-                quickTargetAlbum={quickTargetAlbum}
-                onQuickAddSelectedToAlbum={(alb) =>
-                  void handleQuickAddSelectedToAlbum(alb)
-                }
-                onRemoveSelectedFromAlbum={
-                  activeView?.kind === "album"
-                    ? () => void handleRemoveSelectedFromAlbum()
-                    : undefined
-                }
-                onRotateSelected={() => void handleRotateSelected()}
-                pickMode={Boolean(pickingForAlbum)}
-                alreadyInAlbumIds={alreadyInAlbumIds}
-              />
+                  }
+                  onOpenLightbox={(idx) => setLightboxIndex(idx)}
+                  onAddSelectedToAlbum={() =>
+                    setAddToAlbumMediaIds(Array.from(selectedIds))
+                  }
+                  quickTargetAlbum={quickTargetAlbum}
+                  onQuickAddSelectedToAlbum={(alb) =>
+                    void handleQuickAddSelectedToAlbum(alb)
+                  }
+                  onRemoveSelectedFromAlbum={
+                    activeView?.kind === "album" && !searchResults
+                      ? () => void handleRemoveSelectedFromAlbum()
+                      : undefined
+                  }
+                  onRotateSelected={() => void handleRotateSelected()}
+                  pickMode={Boolean(pickingForAlbum)}
+                  alreadyInAlbumIds={alreadyInAlbumIds}
+                />
+              )}
             </>
           )}
         </main>

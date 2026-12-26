@@ -14,6 +14,7 @@ import type {
   PicasaImportReport,
   RemovableDrive,
   ScanSummary,
+  SearchResults,
   UndoResult,
   UndoState,
   UpdateCheckResult,
@@ -117,6 +118,11 @@ export const api = {
     invoke<MediaItem[]>("list_media_by_type", { mediaType: mediaType ?? null }),
   searchMedia: (query: string, mediaFilter?: string | null) =>
     invoke<MediaItem[]>("search_media", {
+      query,
+      mediaFilter: mediaFilter ?? null,
+    }),
+  searchAll: (query: string, mediaFilter?: string | null) =>
+    invoke<SearchResults>("search_all", {
       query,
       mediaFilter: mediaFilter ?? null,
     }),

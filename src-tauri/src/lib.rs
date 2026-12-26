@@ -236,6 +236,7 @@ pub fn run() {
             commands::get_folder_items,
             commands::list_media_by_type,
             commands::search_media,
+            commands::search_all,
             commands::rotate_media,
             commands::update_caption,
             commands::update_media_date,

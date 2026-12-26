@@ -964,3 +964,33 @@ fn test_user_date_override_undo_reset_and_readonly() {
     // 4. Original file on disk must be 100% untouched!
     assert_eq!(sha256_file(&p), hash_before);
 }
+
+#[test]
+fn test_categorized_search_all_albums_folders_and_photos() {
+    let tmp = TempDir::new().unwrap();
+    let root_dir = tmp.path().join("Photos");
+    make_test_jpeg(&root_dir.join("2020_Lech_Ordner").join("IMG_100.jpg"), 80, 80, 100, 100, 100);
+    make_test_jpeg(&root_dir.join("2021_Andere").join("IMG_200.jpg"), 80, 80, 120, 120, 120);
+
+    let db = Database::open(tmp.path().join("search_cat.db")).unwrap();
+    let root = db.add_or_get_root(&root_dir, None).unwrap();
+    scan_root_into_db(&db, root.id, &root_dir).unwrap();
+
+    let all_items = db.list_media_by_type(None).unwrap();
+    let img200 = all_items.iter().find(|i| i.filename == "IMG_200.jpg").unwrap();
+    db.update_caption(img200.id, "Ausflug nach Lech am Arlberg")
+        .unwrap();
+
+    let alb = db
+        .create_album("Lech Urlaub 2020", "Berge", Some("2020-09-01"), Some("September 2020"))
+        .unwrap();
+    db.add_items_to_album(alb.id, &[img200.id]).unwrap();
+
+    let res = db.search_all("lech", None).unwrap();
+    assert_eq!(res.albums.len(), 1);
+    assert_eq!(res.albums[0].name, "Lech Urlaub 2020");
+    assert_eq!(res.folders.len(), 1);
+    assert_eq!(res.folders[0].name, "2020_Lech_Ordner");
+    assert_eq!(res.media.len(), 1);
+    assert_eq!(res.media[0].filename, "IMG_200.jpg");
+}

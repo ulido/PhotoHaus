@@ -1,6 +1,6 @@
 use crate::db::albums::AlbumSummary;
 use crate::db::backup::BackupInfo;
-use crate::db::media::{FolderNode, LibraryStats, MediaItemDto};
+use crate::db::media::{FolderNode, LibraryStats, MediaItemDto, SearchResults};
 use crate::db::undo::{UndoResult, UndoState};
 use crate::db::{AppSettings, Database, LibraryRoot};
 use crate::error::{AppError, AppResult};
@@ -402,6 +402,24 @@ pub async fn search_media(
         let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
         thumbs.prioritize(&ids);
         Ok(items)
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn search_all(
+    state: State<'_, AppState>,
+    query: String,
+    media_filter: Option<String>,
+) -> AppResult<SearchResults> {
+    let db = Arc::clone(&state.db);
+    let thumbs = Arc::clone(&state.thumbs);
+    tokio::task::spawn_blocking(move || {
+        let res = db.search_all(&query, media_filter.as_deref())?;
+        let ids: Vec<i64> = res.media.iter().take(60).map(|i| i.id).collect();
+        thumbs.prioritize(&ids);
+        Ok(res)
     })
     .await
     .map_err(|e| AppError::InvalidInput(e.to_string()))?

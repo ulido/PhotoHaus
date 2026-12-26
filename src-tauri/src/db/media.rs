@@ -1,3 +1,4 @@
+use crate::db::albums::AlbumSummary;
 use crate::db::undo::{record_undo_in_tx, UndoPayload};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
@@ -91,6 +92,14 @@ pub struct LibraryStats {
     pub collage_count: i64,
     pub album_count: i64,
     pub pending_thumbs: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    pub albums: Vec<AlbumSummary>,
+    pub folders: Vec<FolderNode>,
+    pub media: Vec<MediaItemDto>,
 }
 
 const BASE_MEDIA_SELECT: &str = r#"
@@ -364,6 +373,89 @@ impl Database {
                 .query_map(params![like], MediaItemDto::from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
+        })
+    }
+
+    /// Categorized search returning matching albums, matching folders, and directly matching
+    /// photos/videos separately so the UI can present clean, scannable sections.
+    pub fn search_all(
+        &self,
+        query: &str,
+        media_filter: Option<&str>,
+    ) -> AppResult<SearchResults> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(SearchResults::default());
+        }
+        let q_lower = q.to_lowercase();
+        let like = format!("%{q_lower}%");
+
+        // 1. Matching albums (with cover thumbnails & counts)
+        let mut albums: Vec<AlbumSummary> = self
+            .list_albums("date_desc")?
+            .into_iter()
+            .filter(|a| {
+                a.name.to_lowercase().contains(&q_lower)
+                    || a.description.to_lowercase().contains(&q_lower)
+                    || a.album_date_display
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q_lower)
+            })
+            .collect();
+        albums.truncate(40);
+
+        // 2. Matching folders that actually contain media (newest first)
+        let mut folders: Vec<FolderNode> = self
+            .get_folder_tree()?
+            .into_iter()
+            .filter(|f| {
+                f.direct_count > 0
+                    && (f.name.to_lowercase().contains(&q_lower)
+                        || f.rel_path.to_lowercase().contains(&q_lower))
+            })
+            .collect();
+        folders.sort_by(|a, b| {
+            b.newest_taken_at
+                .as_deref()
+                .unwrap_or("")
+                .cmp(a.newest_taken_at.as_deref().unwrap_or(""))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        folders.truncate(40);
+
+        // 3. Direct media matches (filename, caption, or effective capture date)
+        let filter_sql = match media_filter {
+            Some("video") => " AND m.media_type = 'video'",
+            Some("collage") => " AND m.media_type = 'collage'",
+            _ => "",
+        };
+        let media = self.with_conn(|conn| {
+            let sql = format!(
+                r#"
+                {BASE_MEDIA_SELECT}
+                WHERE (
+                    LOWER(m.filename) LIKE ?1
+                    OR LOWER(m.caption) LIKE ?1
+                    OR LOWER(COALESCE(m.user_taken_at, m.taken_at, '')) LIKE ?1
+                )
+                {filter_sql}
+                ORDER BY COALESCE(m.user_taken_at, m.taken_at, '') DESC, LOWER(m.filename) ASC
+                LIMIT 500
+                "#
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(params![like], MediaItemDto::from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?;
+
+        Ok(SearchResults {
+            albums,
+            folders,
+            media,
         })
     }
 

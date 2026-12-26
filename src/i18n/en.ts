@@ -198,4 +198,8 @@ export const en: Translations = {
   dateCustomBadge: "edited",
   statusDateUpdated: "Date and time saved (original file untouched).",
   statusDateReset: "Restored original date.",
+  searchMatchingAlbums: (n: number) => `Matching Albums (${n})`,
+  searchMatchingFolders: (n: number) => `Matching Folders (${n})`,
+  searchMatchingPhotos: (n: number) => `Matching Photos & Videos (${n})`,
+  searchNoResults: (q: string) => `No results found for "${q}".`,
 };
