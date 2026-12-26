@@ -95,6 +95,18 @@ export interface SearchResults {
   media: MediaItem[];
 }
 
+export interface TimelineMonthBucket {
+  year: string;
+  month: string;
+  count: number;
+}
+
+export interface DateRangeResult {
+  items: MediaItem[];
+  totalCount: number;
+  truncated: boolean;
+}
+
 export interface UndoState {
   canUndo: boolean;
   labelDe: string | null;
@@ -228,6 +240,7 @@ export interface UpdateCheckResult {
 
 export type ActiveView =
   | { kind: "all" }
+  | { kind: "timeline" }
   | { kind: "collages" }
   | { kind: "album"; albumId: number }
   | { kind: "folder"; folderId: number }

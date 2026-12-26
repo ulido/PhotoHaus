@@ -202,4 +202,13 @@ export const en: Translations = {
   searchMatchingFolders: (n: number) => `Matching Folders (${n})`,
   searchMatchingPhotos: (n: number) => `Matching Photos & Videos (${n})`,
   searchNoResults: (q: string) => `No results found for "${q}".`,
+  timelineButton: "Date Range",
+  timelineTitle: "All Photos by Date Range",
+  timelineAllYears: "All Years",
+  timelineWholeYear: "Whole Year",
+  timelineFrom: "From",
+  timelineTo: "To",
+  timelineReset: "Reset",
+  timelineTruncatedHint: (shown: number, total: number) =>
+    `Showing ${shown.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} items — choose a year or date range above to view every photo from that period.`,
 };

@@ -1,4 +1,5 @@
 import {
+  CalendarRange,
   Film,
   Layers,
   LayoutGrid,
@@ -21,6 +22,8 @@ interface TopBarProps {
   onSearchSubmit?: () => void;
   mediaFilter: MediaFilter;
   onMediaFilterChange: (f: MediaFilter) => void;
+  timelineActive?: boolean;
+  onOpenTimeline?: () => void;
   undoState: UndoState;
   onUndo: () => void;
   scanning: boolean;
@@ -36,6 +39,8 @@ export function TopBar({
   onSearchSubmit,
   mediaFilter,
   onMediaFilterChange,
+  timelineActive = false,
+  onOpenTimeline,
   undoState,
   onUndo,
   scanning,
@@ -136,6 +141,23 @@ export function TopBar({
           );
         })}
       </div>
+
+      {/* All Photos by Date Range ("Zeitraum") shortcut */}
+      {onOpenTimeline && (
+        <button
+          type="button"
+          aria-pressed={timelineActive}
+          onClick={onOpenTimeline}
+          className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-semibold min-h-[42px] transition-colors ${
+            timelineActive
+              ? "border-accent bg-accent-soft text-accent shadow-sm"
+              : "border-line bg-surface text-ink hover:bg-subtle"
+          }`}
+        >
+          <CalendarRange className="w-4 h-4" aria-hidden="true" />
+          <span>{t.timelineButton}</span>
+        </button>
+      )}
 
       {/* Right actions: Undo, Scan, Settings — always Icon + Text */}
       <div className="flex items-center gap-2 ml-auto">

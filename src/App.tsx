@@ -47,6 +47,7 @@ import type {
   MediaFilter,
   MediaItem,
   SearchResults,
+  TimelineMonthBucket,
   UndoState,
   UpdateCheckResult,
 } from "./types";
@@ -70,6 +71,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 function serializeView(v: ActiveView): string | null {
   if (v.kind === "album") return `album:${v.albumId}`;
   if (v.kind === "folder") return `folder:${v.folderId}`;
+  if (v.kind === "timeline") return "timeline";
   return null;
 }
 
@@ -79,6 +81,9 @@ function resolveInitialView(
   folders: FolderNode[]
 ): ActiveView {
   if (savedLastView) {
+    if (savedLastView === "timeline") {
+      return { kind: "timeline" };
+    }
     const [kind, idStr] = savedLastView.split(":");
     const id = Number(idStr);
     if (kind === "album" && albums.some((a) => a.id === id)) {
@@ -118,6 +123,14 @@ function PhotoHausWorkspace({
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
+  // All-Photos "Zeitraum" timeline state
+  const [timelineBuckets, setTimelineBuckets] = useState<TimelineMonthBucket[]>([]);
+  const [timelineYear, setTimelineYear] = useState<string | null>(null);
+  const [timelineMonth, setTimelineMonth] = useState<string | null>(null);
+  const [timelineFrom, setTimelineFrom] = useState<string>("");
+  const [timelineTo, setTimelineTo] = useState<string>("");
+  const [timelineTotal, setTimelineTotal] = useState<number>(0);
+  const [timelineTruncated, setTimelineTruncated] = useState<boolean>(false);
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
   const [items, setItems] = useState<MediaItem[]>([]);
   const loadSeqRef = useRef(0);
@@ -251,6 +264,24 @@ function PhotoHausWorkspace({
           case "all":
             loaded = await api.listMediaByType(filterParam);
             break;
+          case "timeline": {
+            const [buckets, rangeRes] = await Promise.all([
+              api.getTimelineBuckets(filterParam),
+              api.listMediaByDateRange(
+                timelineFrom || null,
+                timelineTo || null,
+                filterParam,
+                settings.folderPhotoSort
+              ),
+            ]);
+            if (seq === loadSeqRef.current) {
+              setTimelineBuckets(buckets);
+              setTimelineTotal(rangeRes.totalCount);
+              setTimelineTruncated(rangeRes.truncated);
+            }
+            loaded = rangeRes.items;
+            break;
+          }
           case "collages":
             loaded = await api.listMediaByType("collage");
             break;
@@ -288,7 +319,14 @@ function PhotoHausWorkspace({
         setSearching(false);
       }
     }
-  }, [activeView, mediaFilter, debouncedSearch, settings.folderPhotoSort]);
+  }, [
+    activeView,
+    mediaFilter,
+    debouncedSearch,
+    settings.folderPhotoSort,
+    timelineFrom,
+    timelineTo,
+  ]);
 
   // Initial load + non-blocking NAS update check
   useEffect(() => {
@@ -596,6 +634,58 @@ function PhotoHausWorkspace({
     }
   };
 
+  const timelineYears = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of timelineBuckets) {
+      map.set(b.year, (map.get(b.year) ?? 0) + b.count);
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([year, count]) => ({ year, count }));
+  }, [timelineBuckets]);
+
+  const timelineMonthsForYear = useMemo(() => {
+    if (!timelineYear) return [];
+    return timelineBuckets
+      .filter((b) => b.year === timelineYear)
+      .sort((a, b) => a.month.localeCompare(b.month));
+  }, [timelineBuckets, timelineYear]);
+
+  const monthShortNames = useMemo(
+    () =>
+      lang === "en"
+        ? ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        : ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"],
+    [lang]
+  );
+
+  const selectTimelineYear = (year: string | null) => {
+    setTimelineYear(year);
+    setTimelineMonth(null);
+    if (year) {
+      setTimelineFrom(`${year}-01-01`);
+      setTimelineTo(`${year}-12-31`);
+    } else {
+      setTimelineFrom("");
+      setTimelineTo("");
+    }
+  };
+
+  const selectTimelineMonth = (year: string, month: string | null) => {
+    setTimelineYear(year);
+    setTimelineMonth(month);
+    if (!month) {
+      setTimelineFrom(`${year}-01-01`);
+      setTimelineTo(`${year}-12-31`);
+      return;
+    }
+    const yNum = Number(year);
+    const mNum = Number(month);
+    const lastDay = new Date(yNum, mNum, 0).getDate();
+    setTimelineFrom(`${year}-${month}-01`);
+    setTimelineTo(`${year}-${month}-${String(lastDay).padStart(2, "0")}`);
+  };
+
   const showWelcome =
     status != null && status.roots.length === 0 && albums.length === 0;
 
@@ -603,6 +693,7 @@ function PhotoHausWorkspace({
     if (debouncedSearch.length >= 2) return `„${debouncedSearch}“`;
     if (currentAlbum) return currentAlbum.name;
     if (currentFolder) return currentFolder.name;
+    if (activeView?.kind === "timeline") return t.timelineTitle;
     if (activeView?.kind === "collages") return t.collagesView;
     return t.allPhotos;
   })();
@@ -619,6 +710,10 @@ function PhotoHausWorkspace({
         }}
         mediaFilter={mediaFilter}
         onMediaFilterChange={setMediaFilter}
+        timelineActive={activeView?.kind === "timeline" && !searchResults}
+        onOpenTimeline={() => {
+          selectViewAndPersist({ kind: "timeline" });
+        }}
         undoState={undoState}
         onUndo={() => void handleUndo()}
         scanning={scanning}
@@ -867,6 +962,32 @@ function PhotoHausWorkspace({
                   </div>
                 )}
 
+                {activeView?.kind === "timeline" && !searchResults && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextSort =
+                          settings.folderPhotoSort === "newest"
+                            ? "oldest"
+                            : "newest";
+                        void onSettingsChanged({
+                          ...settings,
+                          folderPhotoSort: nextSort,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface hover:bg-subtle px-3.5 py-2.5 text-sm font-medium text-ink min-h-[42px]"
+                    >
+                      <ArrowDownUp className="w-4 h-4" aria-hidden="true" />
+                      <span>
+                        {settings.folderPhotoSort === "newest"
+                          ? t.sortNewestPhotos
+                          : t.sortOldestPhotos}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
                 {currentAlbum && !pickingForAlbum && !searchResults && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -916,6 +1037,139 @@ function PhotoHausWorkspace({
                   </div>
                 )}
               </div>
+
+              {/* All-Photos Zeitraum Filter Bar (Year/Month chips + exact Von/Bis inputs) */}
+              {activeView?.kind === "timeline" && !searchResults && (
+                <div className="border-b border-line bg-canvas/80 px-6 py-3.5 space-y-2.5 shrink-0">
+                  {/* Year quick-select chips */}
+                  {timelineYears.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-pressed={!timelineYear && !timelineFrom && !timelineTo}
+                        onClick={() => selectTimelineYear(null)}
+                        className={`rounded-xl px-3 py-1.5 text-sm font-semibold min-h-[36px] transition-colors ${
+                          !timelineYear && !timelineFrom && !timelineTo
+                            ? "bg-accent text-white shadow-sm"
+                            : "border border-line bg-surface text-ink hover:bg-subtle"
+                        }`}
+                      >
+                        {t.timelineAllYears}
+                      </button>
+                      {timelineYears.map(({ year, count }) => {
+                        const active = timelineYear === year;
+                        return (
+                          <button
+                            key={year}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => selectTimelineYear(year)}
+                            className={`rounded-xl px-3 py-1.5 text-sm font-semibold min-h-[36px] tabular-nums transition-colors ${
+                              active
+                                ? "bg-accent text-white shadow-sm"
+                                : "border border-line bg-surface text-ink hover:bg-subtle"
+                            }`}
+                          >
+                            {year}{" "}
+                            <span className={active ? "text-white/80 font-normal" : "text-muted font-normal"}>
+                              ({count.toLocaleString(lang === "en" ? "en-US" : "de-DE")})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Month quick-select chips when a Year is selected */}
+                  {timelineYear && timelineMonthsForYear.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-pressed={timelineMonth === null}
+                        onClick={() => selectTimelineMonth(timelineYear, null)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-semibold min-h-[32px] transition-colors ${
+                          timelineMonth === null
+                            ? "bg-accent-soft text-accent border border-accent/40"
+                            : "border border-line bg-surface text-muted hover:text-ink hover:bg-subtle"
+                        }`}
+                      >
+                        {t.timelineWholeYear}
+                      </button>
+                      {timelineMonthsForYear.map((b) => {
+                        const mIdx = Number(b.month) - 1;
+                        const label =
+                          mIdx >= 0 && mIdx < 12 ? monthShortNames[mIdx] : b.month;
+                        const active = timelineMonth === b.month;
+                        return (
+                          <button
+                            key={b.month}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => selectTimelineMonth(timelineYear, b.month)}
+                            className={`rounded-lg px-2.5 py-1 text-xs font-semibold min-h-[32px] tabular-nums transition-colors ${
+                              active
+                                ? "bg-accent-soft text-accent border border-accent/40"
+                                : "border border-line bg-surface text-muted hover:text-ink hover:bg-subtle"
+                            }`}
+                          >
+                            {label} ({b.count})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Exact Von / Bis date inputs */}
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="timeline-from" className="text-sm font-semibold text-ink">
+                        {t.timelineFrom}:
+                      </label>
+                      <input
+                        id="timeline-from"
+                        type="date"
+                        value={timelineFrom}
+                        onChange={(e) => {
+                          setTimelineYear(null);
+                          setTimelineMonth(null);
+                          setTimelineFrom(e.target.value);
+                        }}
+                        className="min-h-[38px] rounded-xl border border-line bg-surface px-3 py-1.5 text-sm text-ink"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="timeline-to" className="text-sm font-semibold text-ink">
+                        {t.timelineTo}:
+                      </label>
+                      <input
+                        id="timeline-to"
+                        type="date"
+                        value={timelineTo}
+                        onChange={(e) => {
+                          setTimelineYear(null);
+                          setTimelineMonth(null);
+                          setTimelineTo(e.target.value);
+                        }}
+                        className="min-h-[38px] rounded-xl border border-line bg-surface px-3 py-1.5 text-sm text-ink"
+                      />
+                    </div>
+                    {(timelineFrom || timelineTo) && (
+                      <button
+                        type="button"
+                        onClick={() => selectTimelineYear(null)}
+                        className="rounded-xl border border-line bg-surface hover:bg-subtle px-3 py-1.5 text-sm font-medium text-ink min-h-[38px]"
+                      >
+                        {t.timelineReset}
+                      </button>
+                    )}
+                    {timelineTruncated && (
+                      <span className="text-xs text-muted">
+                        {t.timelineTruncatedHint(items.length, timelineTotal)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Categorized Search Results: Matching Albums & Folders above matching Photos */}
               {searchResults && (

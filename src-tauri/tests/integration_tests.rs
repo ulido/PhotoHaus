@@ -994,3 +994,55 @@ fn test_categorized_search_all_albums_folders_and_photos() {
     assert_eq!(res.media.len(), 1);
     assert_eq!(res.media[0].filename, "IMG_200.jpg");
 }
+
+#[test]
+fn test_timeline_buckets_and_date_range_filter() {
+    let tmp = TempDir::new().unwrap();
+    let root_dir = tmp.path().join("Photos");
+    make_test_jpeg(&root_dir.join("2020").join("a.jpg"), 80, 80, 100, 100, 100);
+    make_test_jpeg(&root_dir.join("2020").join("b.jpg"), 80, 80, 120, 120, 120);
+    make_test_jpeg(&root_dir.join("2022").join("c.jpg"), 80, 80, 140, 140, 140);
+
+    let db = Database::open(tmp.path().join("timeline.db")).unwrap();
+    let root = db.add_or_get_root(&root_dir, None).unwrap();
+    scan_root_into_db(&db, root.id, &root_dir).unwrap();
+
+    let all = db.list_media_by_type(None).unwrap();
+    let a = all.iter().find(|i| i.filename == "a.jpg").unwrap();
+    let b = all.iter().find(|i| i.filename == "b.jpg").unwrap();
+    let c = all.iter().find(|i| i.filename == "c.jpg").unwrap();
+
+    // Set deterministic dates (using user_taken_at override on b.jpg to prove COALESCE works!)
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE media_items SET taken_at = '2020-08-10T09:15:00' WHERE id = ?1",
+            rusqlite::params![a.id],
+        )?;
+        conn.execute(
+            "UPDATE media_items SET taken_at = '2024-01-01T00:00:00' WHERE id = ?1",
+            rusqlite::params![b.id],
+        )?;
+        conn.execute(
+            "UPDATE media_items SET taken_at = '2022-03-05T18:00:00' WHERE id = ?1",
+            rusqlite::params![c.id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    db.update_media_date(b.id, Some("2020-08-22T20:30:00")).unwrap();
+
+    let buckets = db.get_timeline_buckets(None).unwrap();
+    assert_eq!(buckets.len(), 2);
+    assert_eq!((buckets[0].year.as_str(), buckets[0].month.as_str(), buckets[0].count), ("2022", "03", 1));
+    assert_eq!((buckets[1].year.as_str(), buckets[1].month.as_str(), buckets[1].count), ("2020", "08", 2));
+
+    let aug2020 = db
+        .list_media_by_date_range(Some("2020-08-01"), Some("2020-08-31"), None, Some("oldest"), None)
+        .unwrap();
+    assert_eq!(aug2020.total_count, 2);
+    assert!(!aug2020.truncated);
+    assert_eq!(
+        aug2020.items.iter().map(|i| i.filename.as_str()).collect::<Vec<_>>(),
+        vec!["a.jpg", "b.jpg"]
+    );
+}

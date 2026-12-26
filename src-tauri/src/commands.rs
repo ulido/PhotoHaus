@@ -1,6 +1,8 @@
 use crate::db::albums::AlbumSummary;
 use crate::db::backup::BackupInfo;
-use crate::db::media::{FolderNode, LibraryStats, MediaItemDto, SearchResults};
+use crate::db::media::{
+    DateRangeResult, FolderNode, LibraryStats, MediaItemDto, SearchResults, TimelineMonthBucket,
+};
 use crate::db::undo::{UndoResult, UndoState};
 use crate::db::{AppSettings, Database, LibraryRoot};
 use crate::error::{AppError, AppResult};
@@ -402,6 +404,44 @@ pub async fn search_media(
         let ids: Vec<i64> = items.iter().take(60).map(|i| i.id).collect();
         thumbs.prioritize(&ids);
         Ok(items)
+    })
+    .await
+    .map_err(|e| AppError::InvalidInput(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn get_timeline_buckets(
+    state: State<'_, AppState>,
+    media_filter: Option<String>,
+) -> AppResult<Vec<TimelineMonthBucket>> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || db.get_timeline_buckets(media_filter.as_deref()))
+        .await
+        .map_err(|e| AppError::InvalidInput(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn list_media_by_date_range(
+    state: State<'_, AppState>,
+    date_from: Option<String>,
+    date_to: Option<String>,
+    media_filter: Option<String>,
+    sort: Option<String>,
+) -> AppResult<DateRangeResult> {
+    let db = Arc::clone(&state.db);
+    let thumbs = Arc::clone(&state.thumbs);
+    tokio::task::spawn_blocking(move || {
+        let res = db.list_media_by_date_range(
+            date_from.as_deref(),
+            date_to.as_deref(),
+            media_filter.as_deref(),
+            sort.as_deref(),
+            Some(3000),
+        )?;
+        let ids: Vec<i64> = res.items.iter().take(60).map(|i| i.id).collect();
+        thumbs.prioritize(&ids);
+        thumbs.prioritize_dates(&ids);
+        Ok(res)
     })
     .await
     .map_err(|e| AppError::InvalidInput(e.to_string()))?

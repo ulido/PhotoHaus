@@ -235,6 +235,8 @@ pub fn run() {
             commands::toggle_folder_pin,
             commands::get_folder_items,
             commands::list_media_by_type,
+            commands::get_timeline_buckets,
+            commands::list_media_by_date_range,
             commands::search_media,
             commands::search_all,
             commands::rotate_media,

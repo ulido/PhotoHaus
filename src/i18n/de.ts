@@ -200,6 +200,15 @@ export const de = {
   searchMatchingFolders: (n: number) => `Passende Ordner (${n})`,
   searchMatchingPhotos: (n: number) => `Passende Fotos & Videos (${n})`,
   searchNoResults: (q: string) => `Keine Treffer für „${q}“ gefunden.`,
+  timelineButton: "Zeitraum",
+  timelineTitle: "Alle Fotos nach Zeitraum",
+  timelineAllYears: "Alle Jahre",
+  timelineWholeYear: "Ganzes Jahr",
+  timelineFrom: "Von",
+  timelineTo: "Bis",
+  timelineReset: "Zurücksetzen",
+  timelineTruncatedHint: (shown: number, total: number) =>
+    `Zeige ${shown.toLocaleString("de-DE")} von ${total.toLocaleString("de-DE")} Einträgen — wählen Sie ein Jahr oder einen Zeitraum aus, um alle Fotos dieses Abschnitts anzuzeigen.`,
 };
 
 export type Translations = typeof de;

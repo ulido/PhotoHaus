@@ -4,6 +4,7 @@ import type {
   AlbumSummary,
   AppSettings,
   BackupInfo,
+  DateRangeResult,
   ExportEstimate,
   ExportOptions,
   ExportReport,
@@ -15,6 +16,7 @@ import type {
   RemovableDrive,
   ScanSummary,
   SearchResults,
+  TimelineMonthBucket,
   UndoResult,
   UndoState,
   UpdateCheckResult,
@@ -116,6 +118,22 @@ export const api = {
     }),
   listMediaByType: (mediaType?: string | null) =>
     invoke<MediaItem[]>("list_media_by_type", { mediaType: mediaType ?? null }),
+  getTimelineBuckets: (mediaFilter?: string | null) =>
+    invoke<TimelineMonthBucket[]>("get_timeline_buckets", {
+      mediaFilter: mediaFilter ?? null,
+    }),
+  listMediaByDateRange: (
+    dateFrom: string | null,
+    dateTo: string | null,
+    mediaFilter?: string | null,
+    sort?: "newest" | "oldest" | null
+  ) =>
+    invoke<DateRangeResult>("list_media_by_date_range", {
+      dateFrom,
+      dateTo,
+      mediaFilter: mediaFilter ?? null,
+      sort: sort ?? null,
+    }),
   searchMedia: (query: string, mediaFilter?: string | null) =>
     invoke<MediaItem[]>("search_media", {
       query,

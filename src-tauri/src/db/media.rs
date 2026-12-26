@@ -102,6 +102,22 @@ pub struct SearchResults {
     pub media: Vec<MediaItemDto>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineMonthBucket {
+    pub year: String,
+    pub month: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DateRangeResult {
+    pub items: Vec<MediaItemDto>,
+    pub total_count: i64,
+    pub truncated: bool,
+}
+
 const BASE_MEDIA_SELECT: &str = r#"
 SELECT
     m.id, m.root_id, m.folder_id, m.rel_path, m.filename, m.media_type,
@@ -456,6 +472,146 @@ impl Database {
             albums,
             folders,
             media,
+        })
+    }
+
+    /// Returns per-(year, month) item counts across the entire library for the Zeitraum view.
+    pub fn get_timeline_buckets(
+        &self,
+        media_filter: Option<&str>,
+    ) -> AppResult<Vec<TimelineMonthBucket>> {
+        let filter_sql = match media_filter {
+            Some("video") => " AND media_type = 'video'",
+            Some("collage") => " AND media_type = 'collage'",
+            _ => "",
+        };
+        self.with_conn(|conn| {
+            let sql = format!(
+                r#"
+                SELECT
+                    substr(COALESCE(user_taken_at, taken_at), 1, 4) AS y,
+                    substr(COALESCE(user_taken_at, taken_at), 6, 2) AS mo,
+                    COUNT(*) AS cnt
+                FROM media_items
+                WHERE COALESCE(user_taken_at, taken_at) IS NOT NULL
+                  AND length(COALESCE(user_taken_at, taken_at)) >= 7
+                  {filter_sql}
+                GROUP BY y, mo
+                ORDER BY y DESC, mo DESC
+                "#
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(TimelineMonthBucket {
+                        year: r.get(0)?,
+                        month: r.get(1)?,
+                        count: r.get(2)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|b| b.year.len() == 4 && b.year.chars().all(|c| c.is_ascii_digit()))
+                .collect();
+            Ok(rows)
+        })
+    }
+
+    /// Lists photos across all folders filtered by an optional inclusive `[date_from, date_to]`
+    /// range (`YYYY-MM-DD`), honoring user date overrides and media-type filters.
+    pub fn list_media_by_date_range(
+        &self,
+        date_from: Option<&str>,
+        date_to: Option<&str>,
+        media_filter: Option<&str>,
+        sort: Option<&str>,
+        limit: Option<usize>,
+    ) -> AppResult<DateRangeResult> {
+        let cap = limit.unwrap_or(3000).clamp(1, 10_000) as i64;
+        let from_bound = date_from
+            .map(|s| s.trim())
+            .filter(|s| s.len() >= 4)
+            .map(|s| s.to_string());
+        let to_bound = date_to
+            .map(|s| s.trim())
+            .filter(|s| s.len() >= 4)
+            .map(|s| {
+                if s.len() == 10 {
+                    format!("{s}T23:59:59")
+                } else {
+                    s.to_string()
+                }
+            });
+
+        let mut clauses: Vec<String> = Vec::new();
+        let mut bind_values: Vec<String> = Vec::new();
+
+        if let Some(ref f) = from_bound {
+            bind_values.push(f.clone());
+            clauses.push(format!(
+                "COALESCE(m.user_taken_at, m.taken_at) >= ?{}",
+                bind_values.len()
+            ));
+        }
+        if let Some(ref t) = to_bound {
+            bind_values.push(t.clone());
+            clauses.push(format!(
+                "COALESCE(m.user_taken_at, m.taken_at) <= ?{}",
+                bind_values.len()
+            ));
+        }
+        match media_filter {
+            Some("video") => clauses.push("m.media_type = 'video'".to_string()),
+            Some("collage") => clauses.push("m.media_type = 'collage'".to_string()),
+            _ => {}
+        }
+
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        let order_sql = match sort {
+            Some("oldest") => "COALESCE(m.user_taken_at, m.taken_at, '') ASC, LOWER(m.filename) ASC",
+            _ => "COALESCE(m.user_taken_at, m.taken_at, '') DESC, LOWER(m.filename) DESC",
+        };
+
+        self.with_conn(|conn| {
+            let count_sql = format!("SELECT COUNT(*) FROM media_items m {where_sql}");
+            let total_count: i64 = match bind_values.len() {
+                0 => conn.query_row(&count_sql, [], |r| r.get(0))?,
+                1 => conn.query_row(&count_sql, params![bind_values[0]], |r| r.get(0))?,
+                _ => conn.query_row(
+                    &count_sql,
+                    params![bind_values[0], bind_values[1]],
+                    |r| r.get(0),
+                )?,
+            };
+
+            let items_sql = format!(
+                "{BASE_MEDIA_SELECT} {where_sql} ORDER BY {order_sql} LIMIT {cap}"
+            );
+            let mut stmt = conn.prepare(&items_sql)?;
+            let items = match bind_values.len() {
+                0 => stmt
+                    .query_map([], MediaItemDto::from_row)?
+                    .collect::<Result<Vec<_>, _>>()?,
+                1 => stmt
+                    .query_map(params![bind_values[0]], MediaItemDto::from_row)?
+                    .collect::<Result<Vec<_>, _>>()?,
+                _ => stmt
+                    .query_map(
+                        params![bind_values[0], bind_values[1]],
+                        MediaItemDto::from_row,
+                    )?
+                    .collect::<Result<Vec<_>, _>>()?,
+            };
+            let truncated = (items.len() as i64) < total_count;
+            Ok(DateRangeResult {
+                items,
+                total_count,
+                truncated,
+            })
         })
     }
 
