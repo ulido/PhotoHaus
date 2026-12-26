@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatDuration } from "../api";
+import { formatBytes, formatDuration, formatTakenAt } from "../api";
 import { de } from "../i18n/de";
 import { en } from "../i18n/en";
 
@@ -25,5 +25,12 @@ describe("formatting utilities", () => {
   it("formats video durations in mm:ss", () => {
     expect(formatDuration(84_000)).toBe("1:24");
     expect(formatDuration(null)).toBe("");
+  });
+
+  it("formats capture dates and times without timezone drift", () => {
+    expect(formatTakenAt("2020-09-12T14:35:22", "de")).toBe("12.09.2020, 14:35");
+    expect(formatTakenAt("2020-09-12T14:35:22", "en")).toBe("2020-09-12, 14:35");
+    expect(formatTakenAt("2020-09-01", "de")).toBe("01.09.2020");
+    expect(formatTakenAt(null, "de")).toBe("");
   });
 });

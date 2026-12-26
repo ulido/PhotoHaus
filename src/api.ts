@@ -186,3 +186,26 @@ export function formatDuration(ms: number | null): string {
   const secs = totalSec % 60;
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
+
+/**
+ * Formats stored local capture timestamps (`YYYY-MM-DDTHH:MM:SS` or `YYYY-MM-DD`)
+ * without timezone conversion so camera wall-clock times never shift.
+ */
+export function formatTakenAt(
+  iso: string | null | undefined,
+  lang: "de" | "en" = "de"
+): string {
+  if (!iso || iso.length < 10) return "";
+  const year = iso.slice(0, 4);
+  const month = iso.slice(5, 7);
+  const day = iso.slice(8, 10);
+  const dateStr =
+    lang === "en" ? `${year}-${month}-${day}` : `${day}.${month}.${year}`;
+  if (iso.length >= 16 && (iso[10] === "T" || iso[10] === " ")) {
+    const hhmm = iso.slice(11, 16);
+    if (/^\d{2}:\d{2}$/.test(hhmm)) {
+      return `${dateStr}, ${hhmm}`;
+    }
+  }
+  return dateStr;
+}

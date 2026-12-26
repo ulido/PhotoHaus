@@ -30,7 +30,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, formatDuration, thumbUrl } from "../../api";
+import { api, formatDuration, formatTakenAt, thumbUrl } from "../../api";
 import { useI18n } from "../../i18n";
 import type { AlbumSummary, MediaItem } from "../../types";
 
@@ -79,7 +79,7 @@ function PhotoCardInner({
 }: Omit<PhotoCardProps, "index"> & {
   dragHandleProps?: Record<string, unknown>;
 }) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [imgError, setImgError] = useState(false);
 
   const handleCardActivate = (e: React.MouseEvent) => {
@@ -216,9 +216,9 @@ function PhotoCardInner({
         >
           {item.caption || item.filename}
         </div>
-        {size >= 190 && item.takenAt && (
-          <div className="truncate text-xs text-muted mt-0.5">
-            {item.takenAt.slice(0, 10)}
+        {item.takenAt && (
+          <div className="truncate text-xs text-muted mt-0.5 tabular-nums">
+            {formatTakenAt(item.takenAt, lang)}
           </div>
         )}
       </div>
@@ -301,7 +301,7 @@ export function PhotoGrid({
   const usableWidth = Math.max(containerWidth - paddingX * 2, thumbSize);
   const columns = Math.max(1, Math.floor((usableWidth + gap) / (thumbSize + gap)));
   const cardWidth = Math.floor((usableWidth - gap * (columns - 1)) / columns);
-  const rowHeight = Math.round(cardWidth * 0.78) + (cardWidth >= 190 ? 64 : 46) + gap;
+  const rowHeight = Math.round(cardWidth * 0.78) + 64 + gap;
   const rowCount = Math.ceil(items.length / columns);
 
   const rowVirtualizer = useVirtualizer({

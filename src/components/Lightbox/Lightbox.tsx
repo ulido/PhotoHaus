@@ -14,7 +14,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { fullImageUrl, thumbUrl, videoStreamUrl } from "../../api";
+import { formatTakenAt, fullImageUrl, thumbUrl, videoStreamUrl } from "../../api";
 import { useI18n } from "../../i18n";
 import type { MediaItem } from "../../types";
 
@@ -41,7 +41,7 @@ export function Lightbox({
   onAddToAlbum,
   onStartPresentation,
 }: LightboxProps) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [zoomed, setZoomed] = useState(false);
   const [slideshow, setSlideshow] = useState(false);
@@ -141,9 +141,9 @@ export function Lightbox({
           <div className="text-base font-semibold text-white truncate">
             {item.filename}
           </div>
-          <div className="text-xs text-gray-300">
+          <div className="text-xs text-gray-300 tabular-nums">
             {currentIndex + 1} / {items.length}
-            {item.takenAt ? ` • ${item.takenAt.slice(0, 10)}` : ""}
+            {item.takenAt ? ` • ${formatTakenAt(item.takenAt, lang)}` : ""}
             {item.folderName ? ` • ${item.folderName}` : ""}
           </div>
         </div>
