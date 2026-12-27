@@ -1,27 +1,72 @@
-# PhotoHaus
+<div align="center">
+  <img src="src-tauri/icons/128x128@2x.png" alt="PhotoHaus icon" width="128" height="128" />
 
-A modern, lightweight, cross-platform native desktop replacement for **Picasa** — built with **Tauri v2 (Rust + React + TypeScript)** and designed for organizing large photo, video, and collage collections with a calm, approachable interface.
+  <h1>PhotoHaus</h1>
 
-## Highlights
+  <p>
+    <strong>A calm, modern home for your photo library — and a welcoming replacement for Picasa.</strong><br />
+    Organize huge photo, video, and collage collections without ever touching your original files.
+  </p>
 
-- **Strictly Read-Only Originals**: Original photos and videos are never modified, renamed, or deleted. All albums, custom photo ordering, captions, and non-destructive 90° rotations are stored in a local SQLite database.
-- **Crash-Proof Persistent Ordering**: Drag-and-drop album reordering is saved atomically to SQLite (`WAL` + `synchronous=FULL`) with a 50-step Undo stack and optional automatic backups (`VACUUM INTO` + portable JSON).
-- **One-Time Picasa Import**: Imports Picasa albums, exact photo ordering, dates, descriptions, captions, non-destructive rotations, and rendered Picasa collages (`.picasa.ini`, `.pal`, `Picasa2/db3`, and `.cxf` + `.jpg`).
-- **Built for Large NAS / Local Libraries**: Incremental `dir_mtime` scanning, live detection for pinned & recent folders, priority-queued local WebP thumbnails, offline preview browsing when a NAS is disconnected, and support for JPEG, PNG, HEIC/HEIF, MP4/MOV, and legacy AVI/WMV/MPG/MTS videos.
-- **Simple Album Export**: One-click export to USB sticks or folders with sequential order prefixes (`001_...`), baked non-destructive rotations, optional Full HD resizing, and free-space checks.
-- **Senior-Friendly UI (German & English)**: Warm, high-contrast Light Mode by default (optional Dark Mode), clear Icon + Text buttons, tabbed **Albums / Folders** sidebar with folder pinning, and a Picasa-style thumbnail zoom slider.
-- **Automatic In-App Updates**: Checks GitHub Releases automatically and offers one-click verified updates.
+  <p>
+    <a href="https://github.com/ulido/PhotoHaus/releases/latest">
+      <img src="https://img.shields.io/github/v/release/ulido/PhotoHaus?label=Download%20Latest&color=1d4ed8&style=for-the-badge" alt="Download Latest Release" />
+    </a>
+    <img src="https://img.shields.io/badge/macOS-12%20Monterey%2B%20(Apple%20Silicon%20%26%20Intel)-374151?style=for-the-badge" alt="macOS 12 Monterey or newer" />
+    <img src="https://img.shields.io/badge/Languages-Deutsch%20%26%20English-059669?style=for-the-badge" alt="German and English" />
+  </p>
+</div>
+
+---
+
+## Why PhotoHaus?
+
+Many people loved **Google Picasa** because it was fast, simple, and kept photos neatly organized in albums without hiding them inside a complicated cloud library. **PhotoHaus** brings that same calm, straightforward experience to modern Macs — designed from the ground up to be obvious at a glance, even for non-technical users.
+
+### What You Can Do
+
+- **Your original photos are 100% safe** — PhotoHaus is strictly read-only. It never modifies, renames, or deletes your original photos or videos. Albums, photo order, rotations, descriptions, and date corrections are stored safely in PhotoHaus alone.
+- **Bring your old Picasa collection with you** — A guided one-time import transfers your Picasa albums, exact photo order, captions, rotations, and collages (including text overlays).
+- **Effortless organizing** — Drag and drop photos into any order you like, add photos to albums with one click, pin your favorite folders (such as your iPhone sync folder) to the top, and undo mistakes up to 50 steps back.
+- **Fullscreen TV presentation mode** — Plug your laptop into the TV and enjoy your albums edge-to-edge with an album title card, clean caption subtitles, manual click-through or optional slideshow, and zero distractions.
+- **Find any memory in seconds** — Search across albums, folders, descriptions, and dates with clearly grouped results, or browse all photos by year, month, or custom date range.
+- **One-click USB stick export** — Automatically detects attached USB drives, copies your album in your exact order (`001_…`, `002_…`), applies rotations to the exported copies, and optionally shrinks large photos to TV-friendly Full HD.
+- **Built for large libraries & network drives (NAS)** — Tested on collections of 90,000+ photos, automatically detects newly added photos, and lets you keep browsing previews even when your NAS is disconnected.
+- **Clean, readable interface** — Clear buttons with both icons and text, warm Light Mode (plus Dark Mode), German and English languages, automatic backups, and one-click in-app updates.
+
+---
 
 ## Download & Install (macOS)
 
-Download the latest Universal macOS `.dmg` (Apple Silicon & Intel, macOS 12 Monterey or newer) from the [Releases](https://github.com/ulido/PhotoHaus/releases) page and drag **PhotoHaus** into your **Applications** folder.
+1. Open the [**Releases**](https://github.com/ulido/PhotoHaus/releases/latest) page and download the latest `PhotoHaus_…_universal.dmg` file (works on both Apple Silicon and Intel Macs running macOS 12 Monterey or newer).
+2. Double-click the downloaded `.dmg` file and drag **PhotoHaus** into your **Applications** folder.
+3. Launch **PhotoHaus** and choose **Import from Picasa** or **Add Photo Folder Directly**.
+
+> **First-launch note on macOS:** Because PhotoHaus is an independent open-source app without a paid Apple notarization certificate, macOS may show a warning on the very first launch (*"Apple could not verify PhotoHaus"*). Simply open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** (you only need to do this once).
+
+---
+
+## Technical Details & Architecture
+
+<details>
+<summary>Expand for architecture, file formats, Picasa compatibility, and storage details</summary>
+
+- **Stack**: Native desktop app built with **Tauri v2** (Rust backend + React 19, TypeScript, Tailwind CSS v3 frontend).
+- **Local Database & Durability**: Albums, persistent drag-and-drop ordering, non-destructive rotations (`user_rotation`), captions, date overrides (`user_taken_at`), and Picasa text overlays are stored in a local SQLite database (`WAL` + `synchronous=FULL` + `BEGIN IMMEDIATE` transactions) with a 50-step Undo log and automatic backups (`VACUUM INTO` + portable JSON snapshot).
+- **Supported Formats**: JPEG, PNG, HEIC/HEIF (including proper EXIF orientation), TIFF, BMP, GIF, WebP, MP4, MOV, M4V, and legacy AVI/WMV/MPG/MTS videos (transparently transcoded on demand to a local cache when `ffmpeg` is available).
+- **Picasa Import Coverage**: Parses `.picasa.ini` (albums, rotations, captions, `text=` / `textactive=` overlays), `.pal` XML album ordering, `Picasa2/db3/*.pmp` columnar metadata, and `.cxf` + `.jpg` collages (handling Windows `$My Pictures` paths and macOS APFS NFD/NFC Unicode normalization).
+- **Large Library Performance**: Single-pass resilient SMB scanning, `dir_mtime`-skipping incremental scans, 30-second hot-folder live watching, priority-queued local WebP thumbnails, and polite background EXIF / QuickTime capture-date backfilling.
+- **Updates**: Checks GitHub Releases (`latest.json`) and verifies downloaded archives using Minisign signatures before updating.
+
+</details>
 
 ## Local Development
 
 ### Prerequisites
+
 - Node.js 20+
 - Rust (`rustup`, `cargo`)
-- `ffmpeg` / `ffprobe` (optional, for video thumbnails and legacy AVI/WMV/MTS playback)
+- `ffmpeg` / `ffprobe` (optional, for video thumbnails, video capture dates, and legacy AVI/WMV/MTS playback)
 
 ### Run in Dev Mode
 
