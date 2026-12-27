@@ -1,0 +1,55 @@
+name: Bug Report / Fehler melden
+description: Something isn't working as expected / Etwas funktioniert nicht wie erwartet
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve PhotoHaus! You can write in **English or German** — no technical knowledge required.
+        Danke fürs Melden! Sie können gerne auf **Deutsch oder Englisch** schreiben.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened? / Was ist passiert?
+      description: Briefly describe what went wrong and what you expected instead.
+      placeholder: e.g. When I opened an album and clicked Presentation, ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce this? / Wie trat das Problem auf?
+      description: Optional step-by-step clicks that led to the issue.
+      placeholder: |
+        1. Open PhotoHaus
+        2. Click on ...
+        3. See error ...
+
+  - type: input
+    id: app-version
+    attributes:
+      label: PhotoHaus Version
+      description: Shown at the bottom of Settings (Einstellungen).
+      placeholder: e.g. 0.4.0
+
+  - type: dropdown
+    id: mac-type
+    attributes:
+      label: Computer / macOS
+      options:
+        - macOS (Apple Silicon — M1 / M2 / M3 / M4)
+        - macOS (Intel Mac)
+        - Other / Not sure (Weiß nicht)
+
+  - type: dropdown
+    id: library-location
+    attributes:
+      label: Where are your photos stored? / Wo liegen die Fotos?
+      options:
+        - Network drive / NAS (SMB)
+        - Local folder on this Mac
+        - External USB drive
+        - Not sure (Weiß nicht)

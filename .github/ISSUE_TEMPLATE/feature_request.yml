@@ -1,0 +1,25 @@
+name: Feature Request / Verbesserungsvorschlag
+description: Suggest an idea to make PhotoHaus even easier to use / Idee vorschlagen
+title: "[Idea] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        PhotoHaus follows two core principles: **less is more** (keep the interface calm and obvious) and **read-only originals** (never modify original photo files).
+        You can write in **English or German**.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do? / Was möchten Sie erreichen?
+      description: Describe the everyday task or situation you have in mind.
+      placeholder: e.g. When browsing photos from a holiday, I'd like to...
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: Suggested solution (optional) / Vorschlag (optional)
+      description: If you have an idea for how it could work, share it here.
