@@ -14,6 +14,9 @@
     </a>
     <img src="https://img.shields.io/badge/macOS-12%20Monterey%2B%20(Apple%20Silicon%20%26%20Intel)-374151?style=for-the-badge" alt="macOS 12 Monterey or newer" />
     <img src="https://img.shields.io/badge/Languages-Deutsch%20%26%20English-059669?style=for-the-badge" alt="German and English" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/License-GPL--3.0-4b5563?style=for-the-badge" alt="GPL-3.0 License" />
+    </a>
   </p>
 </div>
 
@@ -97,3 +100,7 @@ npm run typecheck && npm test
 rustup target add x86_64-apple-darwin aarch64-apple-darwin
 MACOSX_DEPLOYMENT_TARGET=12.0 npx tauri build --target universal-apple-darwin
 ```
+
+## License
+
+PhotoHaus is free and open-source software licensed under the [GNU General Public License v3.0](LICENSE).
