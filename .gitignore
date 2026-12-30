@@ -10,6 +10,7 @@ src-tauri/binaries/
 # Local test & dev photo libraries (keep private family photos out of git!)
 testdata/
 dev-library/
+showcase-library/
 nas-sample/
 *.db
 *.db-wal

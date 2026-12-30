@@ -1106,3 +1106,58 @@ fn test_picasa_text_overlay_parsing_backfill_and_search() {
     // Second backfill call is a no-op once migration setting is recorded
     assert_eq!(backfill_picasa_text_overlays_once(&db).unwrap(), 0);
 }
+
+#[test]
+fn test_showcase_backups_restore_cleanly_when_present() {
+    use photohaus_lib::media::scanner::read_exif_metadata;
+
+    let showcase = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("showcase-library");
+    let en_backup = showcase
+        .join("backup-en")
+        .join("photohaus-backup-showcase-en.db");
+    let de_backup = showcase
+        .join("backup-de")
+        .join("photohaus-backup-showcase-de.db");
+    if !en_backup.exists() || !de_backup.exists() {
+        return; // CI environment without local gitignored showcase-library
+    }
+
+    // Verify EXIF DateTimeOriginal was baked properly into a generated comic JPEG
+    let sample_jpg = showcase
+        .join("photos")
+        .join("2026_Alpine_Hike")
+        .join("IMG_5101.jpg");
+    let exif = read_exif_metadata(&sample_jpg);
+    assert_eq!(exif.taken_at.as_deref(), Some("2026-07-18T09:42:15"));
+    assert_eq!(exif.orientation, 1);
+
+    // Restore both EN and DE showcase backups into a fresh PhotoHaus DB
+    for (lang, backup_path, expected_album) in [
+        ("en", &en_backup, "Alpine Hike 2026"),
+        ("de", &de_backup, "Alpenwanderung 2026"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(tmp.path().join("fresh.db")).unwrap();
+        db.restore_from_backup(backup_path).unwrap();
+
+        let stats = db.get_library_stats().unwrap();
+        assert_eq!(stats.total_items, 50);
+        assert_eq!(stats.collage_count, 2);
+        assert_eq!(stats.album_count, 6);
+
+        let settings = db.get_settings().unwrap();
+        assert_eq!(settings.language, lang);
+
+        let albums = db.list_albums("date_desc").unwrap();
+        assert_eq!(albums[0].name, expected_album);
+        let first_items = db.get_album_items(albums[0].id).unwrap();
+        assert_eq!(first_items[0].media_type, "collage");
+        assert_eq!(first_items[0].picasa_text_overlays.len(), 1);
+
+        let folders = db.get_folder_tree().unwrap();
+        assert!(folders.iter().any(|f| f.name == "2026_iPhone" && f.pinned));
+    }
+}

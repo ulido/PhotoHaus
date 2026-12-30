@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "tauri": "tauri",
     "dev:fixture": "python3 scripts/create-dev-library.py",
+    "showcase:fixture": "python3 scripts/create-showcase-library.py",
     "release": "bash scripts/release.sh"
   },
   "dependencies": {
