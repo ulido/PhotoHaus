@@ -185,7 +185,7 @@ export function ExportAlbumModal({ album, onClose }: ExportAlbumModalProps) {
                             {d.name}
                           </div>
                           <div className="text-xs text-muted">
-                            {formatBytes(d.availableBytes)} frei
+                            {t.exportDriveFree(formatBytes(d.availableBytes))}
                           </div>
                         </div>
                       </button>
@@ -319,8 +319,10 @@ export function ExportAlbumModal({ album, onClose }: ExportAlbumModalProps) {
             <div className="rounded-xl bg-canvas border border-line px-4 py-3 text-sm space-y-1">
               <div className="flex justify-between">
                 <span className="text-muted">
-                  {estimate.photoCount} Fotos
-                  {estimate.videoCount > 0 ? `, ${estimate.videoCount} Videos` : ""}
+                  {t.exportPhotosVideosSummary(
+                    estimate.photoCount,
+                    estimate.videoCount
+                  )}
                 </span>
                 <span className="font-semibold text-ink">
                   ≈ {formatBytes(estimate.estimatedBytes)}
@@ -328,7 +330,7 @@ export function ExportAlbumModal({ album, onClose }: ExportAlbumModalProps) {
               </div>
               {estimate.availableBytes != null && (
                 <div className="text-xs text-muted">
-                  Verfügbar auf Ziel: {formatBytes(estimate.availableBytes)}
+                  {t.exportAvailableOnDest(formatBytes(estimate.availableBytes))}
                 </div>
               )}
               {!estimate.hasEnoughSpace && (

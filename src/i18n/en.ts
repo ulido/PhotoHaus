@@ -211,4 +211,8 @@ export const en: Translations = {
   timelineReset: "Reset",
   timelineTruncatedHint: (shown: number, total: number) =>
     `Showing ${shown.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} items — choose a year or date range above to view every photo from that period.`,
+  exportDriveFree: (size: string) => `${size} free`,
+  exportPhotosVideosSummary: (photos: number, videos: number) =>
+    videos > 0 ? `${photos} photos, ${videos} videos` : `${photos} photos`,
+  exportAvailableOnDest: (size: string) => `Available on destination: ${size}`,
 };

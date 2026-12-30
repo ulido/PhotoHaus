@@ -209,6 +209,10 @@ export const de = {
   timelineReset: "Zurücksetzen",
   timelineTruncatedHint: (shown: number, total: number) =>
     `Zeige ${shown.toLocaleString("de-DE")} von ${total.toLocaleString("de-DE")} Einträgen — wählen Sie ein Jahr oder einen Zeitraum aus, um alle Fotos dieses Abschnitts anzuzeigen.`,
+  exportDriveFree: (size: string) => `${size} frei`,
+  exportPhotosVideosSummary: (photos: number, videos: number) =>
+    videos > 0 ? `${photos} Fotos, ${videos} Videos` : `${photos} Fotos`,
+  exportAvailableOnDest: (size: string) => `Verfügbar auf Ziel: ${size}`,
 };
 
 export type Translations = typeof de;
