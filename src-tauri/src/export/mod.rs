@@ -249,7 +249,135 @@ pub fn is_usb_export_candidate(
     true
 }
 
-/// Lists mounted external writable USB sticks / USB drives / SD cards on macOS (`/Volumes/*`).
+pub fn is_backup_volume_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("time machine")
+        || lower.contains("timemachine")
+        || lower.contains("backups of")
+        || lower.contains("backup")
+        || lower.contains("sicherung")
+}
+
+/// Parses PowerShell `ConvertTo-Json` output describing Windows removable/USB volumes.
+/// Handles both a single JSON object (when 1 drive is connected) and an array of objects.
+pub fn parse_windows_usb_volumes_json(
+    json_str: &str,
+    excluded_paths: &[PathBuf],
+) -> Vec<RemovableDrive> {
+    let trimmed = json_str.trim();
+    if trimmed.is_empty() {
+        return vec![];
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return vec![];
+    };
+    let rows: Vec<&serde_json::Value> = match &val {
+        serde_json::Value::Array(arr) => arr.iter().collect(),
+        serde_json::Value::Object(_) => vec![&val],
+        _ => return vec![],
+    };
+
+    let mut out = Vec::new();
+    for row in rows {
+        let Some(letter_raw) = row.get("DriveLetter").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let letter = letter_raw.trim().trim_end_matches(':').trim_end_matches('\\');
+        if letter.is_empty() {
+            continue;
+        }
+        let mount_str = format!("{letter}:\\");
+        let mount_path = Path::new(&mount_str);
+        if excluded_paths
+            .iter()
+            .any(|e| mount_path == e || e.starts_with(mount_path) || mount_path.starts_with(e))
+        {
+            continue;
+        }
+        let label = row
+            .get("FileSystemLabel")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("USB ({letter}:)"));
+        if is_backup_volume_name(&label) {
+            continue;
+        }
+        let total_bytes = row.get("Size").and_then(|v| v.as_u64()).unwrap_or(0);
+        let available_bytes = row
+            .get("SizeRemaining")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if total_bytes == 0 {
+            continue;
+        }
+        out.push(RemovableDrive {
+            name: label,
+            path: mount_str,
+            available_bytes,
+            total_bytes,
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+/// Parses Linux `/proc/mounts` lines and returns candidate `(device, mount_point)` pairs
+/// for mounted writable external/removable USB/SD media (excluding network shares & system mounts).
+pub fn parse_linux_mounts(mounts_txt: &str, excluded_paths: &[PathBuf]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in mounts_txt.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let device = parts[0];
+        let mount_point = parts[1].replace("\\040", " ").replace("\\011", "\t");
+        let fstype = parts[2].to_lowercase();
+        let options = parts[3];
+
+        if !device.starts_with("/dev/") {
+            continue;
+        }
+        // Only consider standard removable media mount roots on Linux desktops
+        let in_media_root = mount_point.starts_with("/media/")
+            || mount_point.starts_with("/run/media/")
+            || mount_point.starts_with("/mnt/");
+        if !in_media_root {
+            continue;
+        }
+        // Skip network filesystems & read-only/pseudo filesystems
+        if matches!(
+            fstype.as_str(),
+            "cifs" | "smb3" | "nfs" | "nfs4" | "fuse.sshfs" | "squashfs" | "tmpfs" | "iso9660" | "udf"
+        ) {
+            continue;
+        }
+        if options.split(',').any(|opt| opt == "ro") {
+            continue;
+        }
+
+        let mp = Path::new(&mount_point);
+        if excluded_paths
+            .iter()
+            .any(|e| mp == e || e.starts_with(mp) || mp.starts_with(e))
+        {
+            continue;
+        }
+        let vol_name = mp
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| mount_point.clone());
+        if is_backup_volume_name(&vol_name) {
+            continue;
+        }
+        out.push((device.to_string(), mount_point));
+    }
+    out
+}
+
+/// Lists mounted external writable USB sticks / USB drives / SD cards across macOS, Windows, and Linux.
 pub fn list_removable_drives(excluded_paths: &[PathBuf]) -> Vec<RemovableDrive> {
     let mut drives = Vec::new();
     #[cfg(target_os = "macos")]
@@ -303,9 +431,43 @@ pub fn list_removable_drives(excluded_paths: &[PathBuf]) -> Vec<RemovableDrive> 
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = excluded_paths;
+        let ps_script = "$vols = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' } | Get-Partition | Get-Volume | Where-Object { $_.DriveLetter } | Select-Object DriveLetter, FileSystemLabel, Size, SizeRemaining); if ($vols.Count -eq 0) { $vols = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2' | ForEach-Object { [PSCustomObject]@{ DriveLetter = $_.DeviceID; FileSystemLabel = $_.VolumeName; Size = [uint64]$_.Size; SizeRemaining = [uint64]$_.FreeSpace } }) }; $vols | ConvertTo-Json -Compress";
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+            .output()
+        {
+            if out.status.success() {
+                let json_str = String::from_utf8_lossy(&out.stdout);
+                drives = parse_windows_usb_volumes_json(&json_str, excluded_paths);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(mounts_txt) = std::fs::read_to_string("/proc/mounts") {
+            for (_dev, mount_point) in parse_linux_mounts(&mounts_txt, excluded_paths) {
+                let path = Path::new(&mount_point);
+                if !path.is_dir() {
+                    continue;
+                }
+                let available_bytes = fs2::available_space(path).unwrap_or(0);
+                let total_bytes = fs2::total_space(path).unwrap_or(0);
+                if total_bytes > 0 {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| mount_point.clone());
+                    drives.push(RemovableDrive {
+                        name,
+                        path: mount_point,
+                        available_bytes,
+                        total_bytes,
+                    });
+                }
+            }
+        }
     }
     drives.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     drives

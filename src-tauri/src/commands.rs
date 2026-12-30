@@ -39,6 +39,29 @@ pub struct AppState {
     pub caffeinate_child: Mutex<Option<Child>>,
 }
 
+#[cfg(target_os = "windows")]
+mod win_sleep {
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+    const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+
+    extern "system" {
+        fn SetThreadExecutionState(es_flags: u32) -> u32;
+    }
+
+    pub fn prevent_sleep() {
+        unsafe {
+            let _ = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+        }
+    }
+
+    pub fn allow_sleep() {
+        unsafe {
+            let _ = SetThreadExecutionState(ES_CONTINUOUS);
+        }
+    }
+}
+
 impl AppState {
     pub fn mark_backup_dirty(&self) {
         self.backup_dirty.store(true, Ordering::Relaxed);
@@ -51,6 +74,8 @@ impl AppState {
                 let _ = child.wait();
             }
         }
+        #[cfg(target_os = "windows")]
+        win_sleep::allow_sleep();
         self.presentation_active.store(false, Ordering::SeqCst);
     }
 
@@ -666,8 +691,10 @@ pub fn set_presentation_mode(
             }
         }
 
-        // Prevent macOS display sleep while presenting on a TV; `-w <pid>` ensures
-        // caffeinate exits automatically even if PhotoHaus terminates unexpectedly.
+        // Prevent display sleep while presenting on a TV:
+        // - macOS: `/usr/bin/caffeinate -d -i -w <pid>` (auto-exits if app terminates)
+        // - Linux: `systemd-inhibit --what=idle ... sleep infinity` (killed cleanly on exit)
+        // - Windows: `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)`
         #[cfg(target_os = "macos")]
         if let Ok(mut guard) = state.caffeinate_child.lock() {
             if guard.is_none() {
@@ -680,6 +707,26 @@ pub fn set_presentation_mode(
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Ok(mut guard) = state.caffeinate_child.lock() {
+            if guard.is_none() {
+                if let Ok(child) = std::process::Command::new("systemd-inhibit")
+                    .args([
+                        "--what=idle",
+                        "--who=PhotoHaus",
+                        "--why=Presentation",
+                        "--mode=block",
+                        "sleep",
+                        "infinity",
+                    ])
+                    .spawn()
+                {
+                    *guard = Some(child);
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        win_sleep::prevent_sleep();
     } else {
         let was_active = state.presentation_active.swap(false, Ordering::SeqCst);
         state.stop_presentation_sleep_guard();
@@ -718,6 +765,9 @@ pub async fn apply_update(app: AppHandle, state: State<'_, AppState>) -> AppResu
     .await
     .map_err(|e| AppError::Update(e.to_string()))??;
 
+    #[cfg(target_os = "macos")]
     app.exit(0);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
     Ok(version)
 }

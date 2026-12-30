@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatDuration, formatTakenAt } from "../api";
+import { formatBytes, formatDuration, formatTakenAt, protocolBase } from "../api";
 import { de } from "../i18n/de";
 import { en } from "../i18n/en";
 
@@ -32,5 +32,17 @@ describe("formatting utilities", () => {
     expect(formatTakenAt("2020-09-12T14:35:22", "en")).toBe("2020-09-12, 14:35");
     expect(formatTakenAt("2020-09-01", "de")).toBe("01.09.2020");
     expect(formatTakenAt(null, "de")).toBe("");
+  });
+
+  it("uses Windows WebView2 protocol host on Windows and custom scheme on macOS/Linux", () => {
+    expect(protocolBase("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(
+      "http://photohaus.localhost"
+    );
+    expect(protocolBase("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe(
+      "photohaus://localhost"
+    );
+    expect(protocolBase("Mozilla/5.0 (X11; Linux x86_64)")).toBe(
+      "photohaus://localhost"
+    );
   });
 });

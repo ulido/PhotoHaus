@@ -1161,3 +1161,47 @@ fn test_showcase_backups_restore_cleanly_when_present() {
         assert!(folders.iter().any(|f| f.name == "2026_iPhone" && f.pinned));
     }
 }
+
+#[test]
+fn test_cross_platform_usb_parsers_and_file_replace() {
+    use photohaus_lib::db::replace_file;
+    use photohaus_lib::export::{parse_linux_mounts, parse_windows_usb_volumes_json};
+
+    // 1. Windows PowerShell single-object JSON + backup filtering
+    let win_single = r#"{"DriveLetter":"E","FileSystemLabel":"FAMILY_USB","Size":32000000000,"SizeRemaining":28000000000}"#;
+    let win_drives = parse_windows_usb_volumes_json(win_single, &[]);
+    assert_eq!(win_drives.len(), 1);
+    assert_eq!(win_drives[0].name, "FAMILY_USB");
+    assert_eq!(win_drives[0].path, "E:\\");
+
+    let win_multi = r#"[
+      {"DriveLetter":"F","FileSystemLabel":"Time Machine Backup","Size":1000000,"SizeRemaining":500000},
+      {"DriveLetter":"G","FileSystemLabel":"","Size":16000000000,"SizeRemaining":12000000000}
+    ]"#;
+    let win_drives2 = parse_windows_usb_volumes_json(win_multi, &[]);
+    assert_eq!(win_drives2.len(), 1);
+    assert_eq!(win_drives2[0].name, "USB (G:)");
+    assert_eq!(win_drives2[0].path, "G:\\");
+
+    // 2. Linux /proc/mounts parser (accepts writable vfat USB under /run/media, rejects cifs NAS & backup & ro)
+    let mounts = "\
+/dev/nvme0n1p2 / ext4 rw,relatime 0 0
+//nas.local/photos /mnt/nas cifs rw,relatime 0 0
+/dev/sdb1 /run/media/uli/FAMILY\\040USB vfat rw,nosuid,nodev 0 0
+/dev/sdc1 /media/uli/BackupDrive ext4 rw 0 0
+/dev/sdd1 /media/uli/ReadOnlyUSB vfat ro 0 0
+";
+    let linux_candidates = parse_linux_mounts(mounts, &[]);
+    assert_eq!(linux_candidates.len(), 1);
+    assert_eq!(linux_candidates[0].1, "/run/media/uli/FAMILY USB");
+
+    // 3. Cross-platform replace_file overwrites an existing target cleanly
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("new.tmp");
+    let dst = tmp.path().join("live.dat");
+    std::fs::write(&dst, b"old-content").unwrap();
+    std::fs::write(&src, b"new-content").unwrap();
+    replace_file(&src, &dst).unwrap();
+    assert_eq!(std::fs::read(&dst).unwrap(), b"new-content");
+    assert!(!src.exists());
+}

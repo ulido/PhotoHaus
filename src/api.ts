@@ -22,16 +22,24 @@ import type {
   UpdateCheckResult,
 } from "./types";
 
+export function protocolBase(userAgent?: string): string {
+  const ua =
+    userAgent ?? (typeof navigator !== "undefined" ? navigator.userAgent : "");
+  return /Windows/i.test(ua)
+    ? "http://photohaus.localhost"
+    : "photohaus://localhost";
+}
+
 export function thumbUrl(mediaId: number, rotation = 0): string {
-  return `photohaus://localhost/thumb/${mediaId}?r=${rotation}`;
+  return `${protocolBase()}/thumb/${mediaId}?r=${rotation}`;
 }
 
 export function fullImageUrl(mediaId: number): string {
-  return `photohaus://localhost/full/${mediaId}`;
+  return `${protocolBase()}/full/${mediaId}`;
 }
 
 export function videoStreamUrl(mediaId: number): string {
-  return `photohaus://localhost/video/${mediaId}`;
+  return `${protocolBase()}/video/${mediaId}`;
 }
 
 export async function pickDirectory(title: string): Promise<string | null> {

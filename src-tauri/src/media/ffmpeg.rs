@@ -239,7 +239,7 @@ pub fn transcode_for_playback(src_video: &Path, cached_mp4: &Path) -> AppResult<
         )));
     }
 
-    std::fs::rename(&tmp_out, cached_mp4)?;
+    crate::db::replace_file(&tmp_out, cached_mp4)?;
     prune_lru_cache(cached_mp4.parent(), 2 * 1024 * 1024 * 1024); // 2 GB cap
     Ok(())
 }
@@ -263,7 +263,7 @@ pub fn decode_heic_to_jpeg(heic_path: &Path, out_jpeg: &Path, max_dim: Option<u3
         cmd.arg(heic_path).arg("--out").arg(&tmp_out);
         if let Ok(out) = cmd.output() {
             if out.status.success() && tmp_out.exists() {
-                std::fs::rename(&tmp_out, out_jpeg)?;
+                crate::db::replace_file(&tmp_out, out_jpeg)?;
                 return Ok(());
             }
         }
@@ -279,7 +279,7 @@ pub fn decode_heic_to_jpeg(heic_path: &Path, out_jpeg: &Path, max_dim: Option<u3
         cmd.args(["-q:v", "3", "-f", "image2"]).arg(&tmp_out);
         let out = cmd.output()?;
         if out.status.success() && tmp_out.exists() {
-            std::fs::rename(&tmp_out, out_jpeg)?;
+            crate::db::replace_file(&tmp_out, out_jpeg)?;
             return Ok(());
         }
     }

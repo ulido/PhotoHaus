@@ -1,11 +1,14 @@
 use crate::error::{AppError, AppResult};
+#[cfg(target_os = "macos")]
 use flate2::read::GzDecoder;
 use minisign_verify::{PublicKey, Signature};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
 use std::fs::File;
 use std::path::Path;
 use std::process::Command;
+#[cfg(target_os = "macos")]
 use tar::Archive;
 
 /// Public GitHub Releases base URL for automatic update checks and downloads.
@@ -85,6 +88,7 @@ fn http_get_string(url: &str, timeout_secs: u32) -> AppResult<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+#[cfg(target_os = "macos")]
 fn http_download_file(url: &str, dest: &Path, timeout_secs: u32) -> AppResult<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
@@ -115,7 +119,7 @@ fn http_download_file(url: &str, dest: &Path, timeout_secs: u32) -> AppResult<()
         )));
     }
 
-    std::fs::rename(&tmp, dest)?;
+    crate::db::replace_file(&tmp, dest)?;
     Ok(())
 }
 
@@ -232,60 +236,80 @@ pub fn install_github_update(app_data_dir: &Path) -> AppResult<String> {
         .latest_version
         .clone()
         .ok_or_else(|| AppError::Update("Fehlende Versionsnummer".into()))?;
-    let archive_name = manifest.archive_filename.clone();
 
-    let staging_dir = app_data_dir.join("update_staging");
-    if staging_dir.exists() {
-        let _ = std::fs::remove_dir_all(&staging_dir);
+    // On Windows & Linux, open the GitHub Releases download page directly in the user's browser
+    // so they can run the latest native installer (.exe/.msi/.AppImage/.deb).
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app_data_dir;
+        let release_url = format!("{base}/tag/v{latest_ver}");
+        #[cfg(target_os = "windows")]
+        {
+            Command::new("cmd")
+                .args(["/C", "start", "", &release_url])
+                .spawn()?;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Command::new("xdg-open").arg(&release_url).spawn()?;
+        }
+        return Ok(latest_ver);
     }
-    std::fs::create_dir_all(&staging_dir)?;
-
-    // Pin download URL to the exact tag `v<latest_ver>` matching latest.json
-    let tag_base = format!("{base}/download/v{latest_ver}");
-    let archive_url = format!("{tag_base}/{archive_name}");
-    let archive_path = staging_dir.join(&archive_name);
-    http_download_file(&archive_url, &archive_path, 300)?;
-
-    // Download detached `.sig` if no inline signature and a pubkey is embedded
-    if EMBEDDED_UPDATE_PUBKEY.is_some() && manifest.signature.is_none() {
-        let sig_name = manifest
-            .signature_filename
-            .clone()
-            .unwrap_or_else(|| format!("{archive_name}.sig"));
-        let sig_url = format!("{tag_base}/{sig_name}");
-        let sig_path = staging_dir.join(&sig_name);
-        http_download_file(&sig_url, &sig_path, 30)?;
-    }
-
-    let verified = verify_update_signature(
-        Some(&staging_dir),
-        &manifest,
-        &archive_path,
-        EMBEDDED_UPDATE_PUBKEY,
-    )?;
-    if EMBEDDED_UPDATE_PUBKEY.is_some() && !verified {
-        return Err(AppError::Update(
-            "Update-Signatur konnte nicht verifiziert werden".into(),
-        ));
-    }
-
-    let unpack_dir = staging_dir.join("unpacked");
-    std::fs::create_dir_all(&unpack_dir)?;
-    let tar_gz = File::open(&archive_path)?;
-    let decompressor = GzDecoder::new(tar_gz);
-    let mut archive = Archive::new(decompressor);
-    archive.unpack(&unpack_dir)?;
-
-    let extracted_app = std::fs::read_dir(&unpack_dir)?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
-        .ok_or_else(|| {
-            AppError::Update("Kein .app-Paket im Update-Archiv gefunden".into())
-        })?;
 
     #[cfg(target_os = "macos")]
     {
+        let archive_name = manifest.archive_filename.clone();
+
+        let staging_dir = app_data_dir.join("update_staging");
+        if staging_dir.exists() {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+        }
+        std::fs::create_dir_all(&staging_dir)?;
+
+        // Pin download URL to the exact tag `v<latest_ver>` matching latest.json
+        let tag_base = format!("{base}/download/v{latest_ver}");
+        let archive_url = format!("{tag_base}/{archive_name}");
+        let archive_path = staging_dir.join(&archive_name);
+        http_download_file(&archive_url, &archive_path, 300)?;
+
+        // Download detached `.sig` if no inline signature and a pubkey is embedded
+        if EMBEDDED_UPDATE_PUBKEY.is_some() && manifest.signature.is_none() {
+            let sig_name = manifest
+                .signature_filename
+                .clone()
+                .unwrap_or_else(|| format!("{archive_name}.sig"));
+            let sig_url = format!("{tag_base}/{sig_name}");
+            let sig_path = staging_dir.join(&sig_name);
+            http_download_file(&sig_url, &sig_path, 30)?;
+        }
+
+        let verified = verify_update_signature(
+            Some(&staging_dir),
+            &manifest,
+            &archive_path,
+            EMBEDDED_UPDATE_PUBKEY,
+        )?;
+        if EMBEDDED_UPDATE_PUBKEY.is_some() && !verified {
+            return Err(AppError::Update(
+                "Update-Signatur konnte nicht verifiziert werden".into(),
+            ));
+        }
+
+        let unpack_dir = staging_dir.join("unpacked");
+        std::fs::create_dir_all(&unpack_dir)?;
+        let tar_gz = File::open(&archive_path)?;
+        let decompressor = GzDecoder::new(tar_gz);
+        let mut archive = Archive::new(decompressor);
+        archive.unpack(&unpack_dir)?;
+
+        let extracted_app = std::fs::read_dir(&unpack_dir)?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+            .ok_or_else(|| {
+                AppError::Update("Kein .app-Paket im Update-Archiv gefunden".into())
+            })?;
+
         let current_exe = std::env::current_exe()?;
         let target_app = current_exe
             .ancestors()
@@ -310,14 +334,6 @@ pub fn install_github_update(app_data_dir: &Path) -> AppResult<String> {
         std::fs::write(&script_path, script)?;
 
         Command::new("/bin/sh").arg(&script_path).spawn()?;
-        return Ok(latest_ver);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = extracted_app;
-        Err(AppError::Update(
-            "Automatische Installation wird derzeit unter macOS unterstützt".into(),
-        ))
+        Ok(latest_ver)
     }
 }
