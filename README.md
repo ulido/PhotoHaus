@@ -71,14 +71,18 @@ Download the installer for your system from the [**Releases**](https://github.co
 
 > **First-launch note on macOS:** Because PhotoHaus is an independent open-source app without a paid Apple notarization certificate, macOS may show a warning on the very first launch (*"Apple could not verify PhotoHaus"*). Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** (only needed once).
 
-### Windows (10 / 11, 64-bit — Beta)
+### Windows & Linux (Experimental — Beta Testers Wanted!)
+
+> **Experimental builds:** PhotoHaus is primarily developed and tested on macOS. Windows and Linux installers are currently **experimental** and we are actively looking for beta testers! Your original photos are strictly read-only on all platforms, and if you run into any quirks or issues, please let us know on the [**Issues**](https://github.com/ulido/PhotoHaus/issues) page.
+
+#### Windows (10 / 11, 64-bit — Experimental)
 
 1. Download the latest `PhotoHaus_…_x64-setup.exe` (or `.msi`) installer and run it.
 2. *(Optional)* Install `ffmpeg` (e.g. `winget install Gyan.FFmpeg`) if you have iPhone HEIC photos or legacy AVI/WMV videos.
 
 > **First-launch note on Windows:** Because the installer is unsigned, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway** to proceed.
 
-### Linux (64-bit — Beta)
+#### Linux (64-bit — Experimental)
 
 1. Download the `.AppImage` (make executable with `chmod +x PhotoHaus_*.AppImage` and run) or the `.deb` package (`sudo apt install ./PhotoHaus_*.deb` on Ubuntu/Debian).
 2. *(Optional)* Install `ffmpeg` (`sudo apt install ffmpeg`) for HEIC photos and legacy video formats.
