@@ -18,6 +18,9 @@
       <img src="https://img.shields.io/badge/License-GPL--3.0-4b5563?style=for-the-badge" alt="GPL-3.0 License" />
     </a>
   </p>
+
+  <br />
+  <img src="docs/screenshots/01-album-view.png" alt="PhotoHaus main album view with pinned folder, albums sidebar, collages, and timestamps" width="900" />
 </div>
 
 ---
@@ -36,6 +39,23 @@ Many people loved **Google Picasa** because it was fast, simple, and kept photos
 - **One-click USB stick export** — Automatically detects attached USB drives, copies your album in your exact order (`001_…`, `002_…`), applies rotations to the exported copies, and optionally shrinks large photos to TV-friendly Full HD.
 - **Built for large libraries & network drives (NAS)** — Tested on collections of 90,000+ photos, automatically detects newly added photos, and lets you keep browsing previews even when your NAS is disconnected.
 - **Clean, readable interface** — Clear buttons with both icons and text, warm Light Mode (plus Dark Mode), German and English languages, automatic backups, and one-click in-app updates.
+
+### Screenshots
+
+| Fullscreen TV Presentation | Browse by Date Range |
+| :---: | :---: |
+| <img src="docs/screenshots/04-presentation-slide.png" alt="Fullscreen TV presentation mode with caption subtitle" width="430" /> | <img src="docs/screenshots/05-timeline-date-range.png" alt="All Photos by Date Range with Year and Month chips" width="430" /> |
+| **Categorized Search** | **One-Click USB Stick Export** |
+| <img src="docs/screenshots/06-search-categorized.png" alt="Categorized search showing matching albums, folders, and photos" width="430" /> | <img src="docs/screenshots/07-export-usb.png" alt="One-click USB stick album export dialog" width="430" /> |
+
+<details>
+<summary>More screenshots (Lightbox &amp; Presentation Title Card)</summary>
+
+| Single-Photo Lightbox &amp; Collage Overlay | Presentation Album Title Card |
+| :---: | :---: |
+| <img src="docs/screenshots/02-lightbox.png" alt="Single-photo Lightbox with Picasa collage text overlay and controls" width="430" /> | <img src="docs/screenshots/03-presentation-title.png" alt="Presentation mode album title card" width="430" /> |
+
+</details>
 
 ---
 
@@ -92,6 +112,9 @@ cd src-tauri && cargo test
 
 # Frontend typecheck & unit tests
 npm run typecheck && npm test
+
+# Regenerate comic showcase library & headless README screenshots (English default; pass -- --lang de for German)
+npm run showcase:fixture && npm run screenshots
 ```
 
 ### Build Locally (macOS Universal)

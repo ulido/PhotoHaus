@@ -13,6 +13,7 @@
     "tauri": "tauri",
     "dev:fixture": "python3 scripts/create-dev-library.py",
     "showcase:fixture": "python3 scripts/create-showcase-library.py",
+    "screenshots": "node scripts/capture-screenshots.mjs",
     "release": "bash scripts/release.sh"
   },
   "dependencies": {
