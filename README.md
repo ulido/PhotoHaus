@@ -12,7 +12,7 @@
     <a href="https://github.com/ulido/PhotoHaus/releases/latest">
       <img src="https://img.shields.io/github/v/release/ulido/PhotoHaus?label=Download%20Latest&color=1d4ed8&style=for-the-badge" alt="Download Latest Release" />
     </a>
-    <img src="https://img.shields.io/badge/macOS-12%20Monterey%2B%20(Apple%20Silicon%20%26%20Intel)-374151?style=for-the-badge" alt="macOS 12 Monterey or newer" />
+    <img src="https://img.shields.io/badge/Platforms-macOS%20%E2%80%A2%20Windows%20%E2%80%A2%20Linux-374151?style=for-the-badge" alt="macOS, Windows, and Linux" />
     <img src="https://img.shields.io/badge/Languages-Deutsch%20%26%20English-059669?style=for-the-badge" alt="German and English" />
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-GPL--3.0-4b5563?style=for-the-badge" alt="GPL-3.0 License" />
@@ -59,13 +59,29 @@ Many people loved **Google Picasa** because it was fast, simple, and kept photos
 
 ---
 
-## Download & Install (macOS)
+## Download & Install
 
-1. Open the [**Releases**](https://github.com/ulido/PhotoHaus/releases/latest) page and download the latest `PhotoHaus_…_universal.dmg` file (works on both Apple Silicon and Intel Macs running macOS 12 Monterey or newer).
-2. Double-click the downloaded `.dmg` file and drag **PhotoHaus** into your **Applications** folder.
+Download the installer for your system from the [**Releases**](https://github.com/ulido/PhotoHaus/releases/latest) page:
+
+### macOS (Apple Silicon & Intel, macOS 12 Monterey+)
+
+1. Download the latest `PhotoHaus_…_universal.dmg`.
+2. Double-click the `.dmg` file and drag **PhotoHaus** into your **Applications** folder.
 3. Launch **PhotoHaus** and choose **Import from Picasa** or **Add Photo Folder Directly**.
 
-> **First-launch note on macOS:** Because PhotoHaus is an independent open-source app without a paid Apple notarization certificate, macOS may show a warning on the very first launch (*"Apple could not verify PhotoHaus"*). Simply open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** (you only need to do this once).
+> **First-launch note on macOS:** Because PhotoHaus is an independent open-source app without a paid Apple notarization certificate, macOS may show a warning on the very first launch (*"Apple could not verify PhotoHaus"*). Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** (only needed once).
+
+### Windows (10 / 11, 64-bit — Beta)
+
+1. Download the latest `PhotoHaus_…_x64-setup.exe` (or `.msi`) installer and run it.
+2. *(Optional)* Install `ffmpeg` (e.g. `winget install Gyan.FFmpeg`) if you have iPhone HEIC photos or legacy AVI/WMV videos.
+
+> **First-launch note on Windows:** Because the installer is unsigned, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway** to proceed.
+
+### Linux (64-bit — Beta)
+
+1. Download the `.AppImage` (make executable with `chmod +x PhotoHaus_*.AppImage` and run) or the `.deb` package (`sudo apt install ./PhotoHaus_*.deb` on Ubuntu/Debian).
+2. *(Optional)* Install `ffmpeg` (`sudo apt install ffmpeg`) for HEIC photos and legacy video formats.
 
 ---
 
