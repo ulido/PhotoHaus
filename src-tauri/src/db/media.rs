@@ -876,11 +876,11 @@ impl Database {
     pub fn get_date_backfill_row(
         &self,
         media_id: i64,
-    ) -> AppResult<Option<(String, String, i64, String, Option<String>)>> {
+    ) -> AppResult<Option<(String, String, String, i64, String, Option<String>)>> {
         self.with_conn(|conn| {
             let row = conn
                 .query_row(
-                    "SELECT r.path || '/' || m.rel_path, m.media_type, m.file_mtime, m.date_source, m.collage_source_json
+                    "SELECT r.path, m.rel_path, m.media_type, m.file_mtime, m.date_source, m.collage_source_json
                      FROM media_items m
                      JOIN library_roots r ON r.id = m.root_id
                      WHERE m.id = ?1",
@@ -889,9 +889,10 @@ impl Database {
                         Ok((
                             r.get::<_, String>(0)?,
                             r.get::<_, String>(1)?,
-                            r.get::<_, i64>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, Option<String>>(4)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, Option<String>>(5)?,
                         ))
                     },
                 )

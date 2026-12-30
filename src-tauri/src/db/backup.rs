@@ -156,14 +156,14 @@ impl Database {
             })
         })?;
 
-        std::fs::rename(&tmp_db, &final_db)?;
+        crate::db::replace_file(&tmp_db, &final_db)?;
 
         // Write human-readable JSON atomically
         let tmp_json = backup_dir.join(".photohaus-albums-latest.json.tmp");
         let final_json = backup_dir.join("photohaus-albums-latest.json");
         let json_bytes = serde_json::to_vec_pretty(&snapshot)?;
         std::fs::write(&tmp_json, json_bytes)?;
-        std::fs::rename(&tmp_json, &final_json)?;
+        crate::db::replace_file(&tmp_json, &final_json)?;
 
         // Prune older snapshots beyond MAX_BACKUPS_TO_KEEP
         prune_old_backups(backup_dir, MAX_BACKUPS_TO_KEEP);
@@ -254,7 +254,7 @@ impl Database {
 
         let _ = std::fs::remove_file(&wal);
         let _ = std::fs::remove_file(&shm);
-        std::fs::rename(&tmp_restore, &live_path)?;
+        crate::db::replace_file(&tmp_restore, &live_path)?;
         self.reopen_from_disk()?;
         Ok(())
     }

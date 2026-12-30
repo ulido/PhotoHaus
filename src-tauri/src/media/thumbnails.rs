@@ -87,7 +87,7 @@ impl ThumbnailService {
     /// (reads only file headers — never decodes pixels, never modifies original files).
     /// Returns `Ok(true)` if `taken_at` was updated from embedded metadata.
     pub fn backfill_capture_date(&self, db: &Database, media_id: i64) -> AppResult<bool> {
-        let Some((abs_str, media_type, file_mtime, date_source, cxf_json)) =
+        let Some((root_path, rel_path, media_type, file_mtime, date_source, cxf_json)) =
             db.get_date_backfill_row(media_id)?
         else {
             return Ok(false);
@@ -96,7 +96,8 @@ impl ThumbnailService {
             return Ok(false);
         }
 
-        let path = Path::new(&abs_str);
+        let abs_buf = PathBuf::from(&root_path).join(&rel_path);
+        let path = abs_buf.as_path();
         if !path.exists() {
             // NAS offline -> leave as 'mtime' so we try again when online
             return Ok(false);
@@ -438,7 +439,7 @@ impl ThumbnailService {
         thumb
             .save_with_format(&tmp_out, image::ImageFormat::WebP)
             .map_err(|e| AppError::Image(format!("WebP speichern: {e}")))?;
-        std::fs::rename(&tmp_out, dest_webp)?;
+        crate::db::replace_file(&tmp_out, dest_webp)?;
         Ok(())
     }
 }

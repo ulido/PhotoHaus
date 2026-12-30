@@ -485,3 +485,14 @@ pub fn default_app_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("PhotoHaus")
 }
+
+/// Cross-platform file replacement helper:
+/// On Unix, `std::fs::rename` atomically replaces an existing destination;
+/// on Windows, `std::fs::rename` fails if the destination exists, so we remove it first.
+pub fn replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    if dst.exists() {
+        let _ = std::fs::remove_file(dst);
+    }
+    std::fs::rename(src, dst)
+}
