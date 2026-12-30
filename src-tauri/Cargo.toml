@@ -1,6 +1,6 @@
 [package]
 name = "photohaus"
-version = "0.5.0"
+version = "0.5.1"
 description = "PhotoHaus — Moderner, sicherer Foto-Organisator als Picasa-Nachfolger"
 authors = ["PhotoHaus"]
 license = "GPL-3.0-only"
